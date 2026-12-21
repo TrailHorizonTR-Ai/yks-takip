@@ -74,7 +74,7 @@ const W = [
    ['Türkçe', 'TYT: Anlatım bozuklukları'],
    ['Deneme', 'TYT denemesi']],
   // 7 — 1 Şubat
-  [['Genel', 'YKS başvurusu: 4 Şubat – 2 Mart'],
+  [['Genel', 'YKS başvurusunu yap (son gün 2 Mart)'],
    ['Matematik', 'AYT: Trigonometri II'],
    ['Geometri', 'AYT: Çemberde açı, teğet, kiriş'],
    ['Fizik', 'AYT: Tork ve denge'], ['Fizik', 'AYT: Kütle merkezi'], ['Fizik', 'AYT: Basit makineler'],
@@ -98,7 +98,7 @@ const W = [
    ['Sosyal', 'TYT: Coğrafya'],
    ['Deneme', 'Cumartesi: TYT denemesi']],
   // 10 — 22 Şubat
-  [['Genel', 'YKS başvurusunun son günü 2 Mart: başvuru yapıldı mı kontrol et'],
+  [['Genel', 'YKS başvurusu yapıldı mı kontrol et (son gün 2 Mart)'],
    ['Matematik', 'AYT: Limit ve süreklilik'],
    ['Fizik', 'AYT: Alternatif akım, transformatör'],
    ['Kimya', 'AYT: Asit-baz dengesi'], ['Kimya', 'AYT: Çözünürlük dengesi'],
@@ -196,7 +196,10 @@ function pickDay(subject, title, used) {
     if (/listesini|yanlış defterinin/i.test(title)) return 6;
     if (/giriş belgesini/i.test(title)) return 3;
     if (/18 haziran/i.test(title)) return 4;
-    return null; // haftalık
+    if (/başvurusunu yap/i.test(title)) return 3;       // 4 Şubat Perşembe
+    if (/kontrol et \(son gün/i.test(title)) return 4;  // 26 Şubat Cuma
+    if (/^Eksik kapatma/i.test(title)) return 0;
+    return null; // bilgi notu: plana görev olarak eklenmez
   }
   return undefined; // derse göre dağıtılacak
 }
@@ -212,7 +215,7 @@ function distribute(items, weekIndex, isLastWeek) {
   for (const [subject, title] of items) {
     const d = pickDay(subject, title, used);
     if (d === undefined) (bySubject[subject] = bySubject[subject] || []).push(title);
-    else out.push([subject, title, d]);
+    else if (d !== null) out.push([subject, title, d]);
   }
   // Konuları dersin günlerine eşit aralıklarla yay
   for (const [subject, titles] of Object.entries(bySubject)) {

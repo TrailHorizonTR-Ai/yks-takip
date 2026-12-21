@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
-import { PLAN_START, PLAN_WEEKS, EXAM_DATE, TOPICS } from './plan.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=20261221-2010';
+import { PLAN_START, PLAN_WEEKS, EXAM_DATE, TOPICS } from './plan.js?v=20261221-2010';
 
 // ---------- Sabitler ----------
 const SUBJECTS = ['Matematik', 'Geometri', 'Fizik', 'Kimya', 'Biyoloji', 'Türkçe', 'Sosyal', 'Kitap', 'Deneme', 'Genel'];
@@ -10,6 +10,7 @@ const EXAM_SUBJECTS = {
   AYT: [['Matematik', 40], ['Fizik', 14], ['Kimya', 13], ['Biyoloji', 13]],
 };
 const MONTHS = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+const APP_VERSION = '20261221-2010';
 const DAYS_SHORT = ['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz'];
 const DAYS = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar'];
 const ROLE_NAMES = { student: 'Öğrenci', parent: 'Veli', coach: 'Koç' };
@@ -88,7 +89,6 @@ function dayOptions(ws, selected) {
     const ds = iso(addDays(parseISO(ws), i));
     opts.push(h('option', { value: ds, selected: ds === selected }, `${DAYS[i]} ${parseISO(ds).getDate()}`));
   }
-  opts.push(h('option', { value: '', selected: !selected }, 'Haftalık (gün yok)'));
   return opts;
 }
 function minutesBetween(a, b) {
@@ -307,6 +307,7 @@ async function openProfile() {
         h('div', { class: 'kv' }, h('span', {}, 'Rol'), h('strong', {}, ROLE_NAMES[role] || role)),
         famLine ? h('div', { class: 'kv' }, h('span', {}, role === 'coach' ? 'Öğrenciler' : 'Aile'), h('strong', {}, famLine)) : null,
         h('div', { class: 'kv' }, h('span', {}, 'Üyelik tarihi'), h('strong', {}, S.user.created_at ? dayTitle(iso(new Date(S.user.created_at))) : '—')),
+        h('div', { class: 'kv' }, h('span', {}, 'Uygulama sürümü'), h('strong', {}, APP_VERSION)),
         h('p', { class: 'hint' }, 'Rolünü değiştirmek için koçuna başvur.'),
         h('button', { class: 'ghost block danger-ghost', onclick: () => { if (confirm('Çıkış yapılsın mı?')) signOut(); } }, 'Çıkış yap')));
   }, body);
@@ -629,7 +630,7 @@ async function studentLog(body) {
   const taskCard = h('details', { class: 'card fold', open: true },
     h('summary', {}, h('h3', {}, date === today() ? 'Bugünün görevleri' : `${dayTitle(date)} görevleri`), prog.el),
     taskList(dayTasks, { toggle, onChange: prog.update, empty: 'Bu gün için görev yok.' }),
-    weeklyTasks.length ? h('details', { class: 'fold-inline' }, h('summary', {}, `Haftalık görevler (${weeklyTasks.length})`), taskList(weeklyTasks, { toggle })) : null);
+    null);
 
   // Çalışma kaydı formu
   const subjSel = (val) => h('select', {}, STUDY_SUBJECTS.map(s => h('option', { value: s, selected: s === val }, s)));
