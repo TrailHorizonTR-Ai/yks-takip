@@ -254,7 +254,7 @@ function renderAuth(mode) {
     mode === 'login' ? h('button', { type: 'button', class: 'link', onclick: () => renderAuth('reset') }, 'Şifremi unuttum') : null));
 
   put(app, h('div', { class: 'auth-wrap' },
-    h('div', { class: 'brand' }, h('img', { src: 'icons/icon-192.png', alt: '' }), h('h1', {}, 'YKS Takip'),
+    h('div', { class: 'brand' }, h('img', { src: 'icons/logo.svg', alt: '' }), h('h1', {}, 'YKS Takip'),
       h('p', {}, 'Haftalık plan, günlük çalışma ve deneme takibi')),
     form));
 }
@@ -266,7 +266,7 @@ function renderNewPassword() {
   const msg = h('p', { class: 'msg' });
   const btn = h('button', { class: 'primary', type: 'submit' }, 'Şifreyi kaydet');
   put(app, h('div', { class: 'auth-wrap' },
-    h('div', { class: 'brand' }, h('img', { src: 'icons/icon-192.png', alt: '' }), h('h1', {}, 'YKS Takip'), h('p', {}, 'Yeni şifreni belirle')),
+    h('div', { class: 'brand' }, h('img', { src: 'icons/logo.svg', alt: '' }), h('h1', {}, 'YKS Takip'), h('p', {}, 'Yeni şifreni belirle')),
     h('form', {
       class: 'card auth', onsubmit: async e => {
         e.preventDefault(); msg.textContent = '';
