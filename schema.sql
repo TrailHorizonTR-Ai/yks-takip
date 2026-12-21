@@ -150,8 +150,18 @@ begin
 end;
 $$;
 
+-- Giriş yapmamış kişiler hiçbir fonksiyonu çağıramaz
+revoke all on function public.handle_new_user() from public, anon, authenticated;
+revoke all on function public.my_role() from public, anon;
+revoke all on function public.is_family_coach(uuid) from public, anon;
+revoke all on function public.is_family_member(uuid) from public, anon;
+revoke all on function public.is_family_student(uuid) from public, anon;
 revoke all on function public.join_family(text) from public, anon;
 revoke all on function public.set_task_done(uuid, boolean) from public, anon;
+grant execute on function public.my_role() to authenticated;
+grant execute on function public.is_family_coach(uuid) to authenticated;
+grant execute on function public.is_family_member(uuid) to authenticated;
+grant execute on function public.is_family_student(uuid) to authenticated;
 grant execute on function public.join_family(text) to authenticated;
 grant execute on function public.set_task_done(uuid, boolean) to authenticated;
 
@@ -169,7 +179,7 @@ drop policy if exists families_insert on public.families;
 drop policy if exists families_update on public.families;
 drop policy if exists families_delete on public.families;
 create policy families_select on public.families for select to authenticated
-  using (public.is_family_member(id));
+  using (coach_id = auth.uid() or public.is_family_member(id));
 create policy families_insert on public.families for insert to authenticated
   with check (coach_id = auth.uid() and public.my_role() = 'coach');
 create policy families_update on public.families for update to authenticated
