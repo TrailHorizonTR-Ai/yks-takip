@@ -223,15 +223,15 @@ function distribute(items, weekIndex, isLastWeek) {
       out.push([subject, title, days[(slot + offset) % days.length]]);
     });
   }
-  // Her gün tekrarlanan rutin
-  const routineDays = isLastWeek ? [0, 1, 2, 3, 4] : [0, 1, 2, 3, 4, 5];
+  // Her gün: 20 paragraf sorusu ve 10 sayfa kitap okuma (sınav haftasında 14–18 Haziran)
+  const routineDays = isLastWeek ? [0, 1, 2, 3, 4] : [0, 1, 2, 3, 4, 5, 6];
   for (const d of routineDays) {
     out.push(['Türkçe', '20 paragraf sorusu', d]);
-    out.push(['Matematik', '15 TYT problemi', d]);
+    out.push(['Kitap', '10 sayfa kitap okuma', d]);
   }
   if (!isLastWeek) out.push(['Genel', 'Haftalık tekrar ve yanlış defteri', 6]);
   // Gün sırasına, sonra derse göre sırala
-  const ORDER = ['Matematik', 'Geometri', 'Fizik', 'Kimya', 'Biyoloji', 'Türkçe', 'Sosyal', 'Deneme', 'Genel'];
+  const ORDER = ['Matematik', 'Geometri', 'Fizik', 'Kimya', 'Biyoloji', 'Türkçe', 'Sosyal', 'Kitap', 'Deneme', 'Genel'];
   out.sort((a, b) => (a[2] ?? 7) - (b[2] ?? 7) || ORDER.indexOf(a[0]) - ORDER.indexOf(b[0]));
   return out;
 }
@@ -240,6 +240,9 @@ export const PLAN_WEEKS = W.map((items, i) => {
   const week_start = addDays(PLAN_START, i * 7);
   const tasks = distribute(items, i, i === W.length - 1).map(([subject, title, day]) => ({
     subject, title, due_date: day == null ? null : addDays(week_start, day),
+    // Hedefler: konu görevleri 50 soru, "20 paragraf sorusu" 20 soru, "10 sayfa kitap okuma" 10 sayfa
+    target_questions: /^(TYT|AYT): /.test(title) ? 50 : /^(\d+) /.test(title) ? parseInt(title, 10) : null,
+    unit: /sayfa/.test(title) ? 'sayfa' : 'soru',
   }));
   return { week: i + 1, week_start, tasks };
 });

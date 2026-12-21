@@ -209,7 +209,7 @@ button:disabled { opacity: .5; cursor: default; }
 .subj::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--sc, var(--teal)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--sc, var(--teal)) 18%, transparent); }
 .subj-matematik { --sc: #006400; } .subj-geometri { --sc: #30D5C8; } .subj-fizik { --sc: #2f6fd6; }
 .subj-kimya { --sc: #86483C; } .subj-biyoloji { --sc: #4caf50; } .subj-turkce { --sc: #d9822b; }
-.subj-sosyal { --sc: #8b5cc4; } .subj-deneme { --sc: #c2453a; } .subj-genel { --sc: #7b8a85; }
+.subj-sosyal { --sc: #8b5cc4; } .subj-kitap { --sc: #b07d2b; } .subj-deneme { --sc: #c2453a; } .subj-genel { --sc: #7b8a85; }
 .task { display: flex; align-items: center; gap: 4px; border-radius: 14px; margin: 0 -8px; padding: 0 8px; transition: background .15s; }
 .task:hover { background: var(--surface-2); }
 .task + .task { box-shadow: 0 -1px 0 var(--line); }
@@ -412,3 +412,12 @@ svg.chart .hit { fill: transparent; cursor: pointer; }
 .dots button { width: 8px; height: 8px; padding: 0; border: 0; border-radius: 99px; background: var(--line); transition: width .2s, background .2s; }
 .dots button.on { width: 22px; background: var(--teal-ink); }
 .center-text { text-align: center; margin: 8px 18px 0; }
+
+/* ---------- Görev soru ilerlemesi ---------- */
+.task-q { display: inline-block; margin-left: 8px; font-size: .7rem; font-weight: 700; color: var(--teal-ink); background: var(--teal-soft); border-radius: 999px; padding: 2px 8px; vertical-align: 1px; font-variant-numeric: tabular-nums; }
+.task-q.full { color: #fff; background: linear-gradient(135deg, #0a9a63, var(--brand)); }
+.task.done .task-q { text-decoration: none; }
+.task-link { margin: -6px 0 14px; padding: 10px 12px; background: var(--teal-soft); border-radius: 12px; color: var(--text); }
+.dur-row { display: flex; align-items: center; gap: 8px; }
+.dur-row input { width: 76px; text-align: center; }
+.dur-row span { color: var(--muted); font-size: .85rem; font-weight: 600; }

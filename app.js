@@ -3,8 +3,8 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { PLAN_START, PLAN_WEEKS, EXAM_DATE, TOPICS } from './plan.js';
 
 // ---------- Sabitler ----------
-const SUBJECTS = ['Matematik', 'Geometri', 'Fizik', 'Kimya', 'Biyoloji', 'Türkçe', 'Sosyal', 'Deneme', 'Genel'];
-const STUDY_SUBJECTS = ['Matematik', 'Geometri', 'Fizik', 'Kimya', 'Biyoloji', 'Türkçe', 'Sosyal', 'Deneme', 'Tekrar'];
+const SUBJECTS = ['Matematik', 'Geometri', 'Fizik', 'Kimya', 'Biyoloji', 'Türkçe', 'Sosyal', 'Kitap', 'Deneme', 'Genel'];
+const STUDY_SUBJECTS = ['Matematik', 'Geometri', 'Fizik', 'Kimya', 'Biyoloji', 'Türkçe', 'Sosyal', 'Kitap', 'Deneme', 'Tekrar'];
 const EXAM_SUBJECTS = {
   TYT: [['Türkçe', 40], ['Sosyal', 20], ['Matematik', 40], ['Fizik', 7], ['Kimya', 7], ['Biyoloji', 6]],
   AYT: [['Matematik', 40], ['Fizik', 14], ['Kimya', 13], ['Biyoloji', 13]],
@@ -118,6 +118,8 @@ function trErr(err) {
   if (/Email not confirmed/i.test(m)) return 'E-posta adresin henüz onaylanmadı. Gelen kutundaki bağlantıya tıkla.';
   if (/already registered/i.test(m)) return 'Bu e-posta ile zaten bir hesap var. Giriş yapmayı dene.';
   if (/Password should be/i.test(m)) return 'Şifre en az 6 karakter olmalı.';
+  if (/logins are disabled|provider is disabled/i.test(m)) return 'E-postayla giriş şu an kapalı. Koçunuz Supabase ayarlarından açmalı.';
+  if (/Signups not allowed/i.test(m)) return 'Yeni hesap açma şu an kapalı.';
   if (/rate limit/i.test(m)) return 'Çok fazla deneme yapıldı. Birkaç dakika sonra tekrar dene.';
   if (/Failed to fetch|NetworkError/i.test(m)) return 'İnternet bağlantısı yok gibi görünüyor.';
   return m;
@@ -364,7 +366,9 @@ function taskRow(t, { toggle, onChange, onDelete, onEdit, showDay }) {
   const cb = h('input', { type: 'checkbox', checked: t.done, disabled: !toggle });
   const row = h('div', { class: 'task' + (t.done ? ' done' : '') },
     h('label', { class: 'task-main' }, cb, h('span', { class: 'task-title' }, t.title,
-      showDay && t.due_date ? h('small', { class: 'task-day' }, shortDay(t.due_date)) : null)),
+      showDay && t.due_date ? h('small', { class: 'task-day' }, shortDay(t.due_date)) : null,
+      t.target_questions || t.solved_questions ? h('small', { class: 'task-q' + (t.target_questions && t.solved_questions >= t.target_questions ? ' full' : '') },
+        t.target_questions ? `${t.solved_questions || 0}/${t.target_questions} ${t.unit || 'soru'}` : `${t.solved_questions} ${t.unit || 'soru'}`) : null)),
     onEdit ? h('button', { class: 'icon-btn small', title: 'Düzenle', 'aria-label': 'Düzenle', onclick: () => onEdit(t) }, '✎') : null,
     onDelete ? h('button', { class: 'icon-btn small danger', title: 'Sil', 'aria-label': 'Sil', onclick: () => onDelete(t) }, '×') : null);
   if (toggle) cb.addEventListener('change', async () => {
@@ -394,7 +398,7 @@ function examCard(e, onDelete) {
   return h('details', { class: 'exam' },
     h('summary', {},
       h('span', { class: 'pill ' + e.kind.toLowerCase() }, e.kind),
-      h('span', { class: 'exam-name' }, e.name || 'Deneme', h('small', {}, dayTitle(e.exam_date))),
+      h('span', { class: 'exam-name' }, e.name || 'Deneme', h('small', {}, dayTitle(e.exam_date) + (e.duration_min != null ? ` · ${fmtDur(e.duration_min)}` : ''))),
       h('strong', { class: 'exam-net' }, fmtNet(tot.net), h('small', {}, ' net'))),
     h('table', { class: 'grid' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Ders'), h('th', {}, 'D'), h('th', {}, 'Y'), h('th', {}, 'B'), h('th', { class: 'num' }, 'Net'))),
@@ -409,7 +413,7 @@ function sessionRow(s, onDelete) {
     h('div', { class: 'session-time' }, hm(s.start_time), h('small', {}, s.end_time ? hm(s.end_time) : '—')),
     h('div', { class: 'session-body' },
       h('strong', {}, s.subject, s.topic ? h('span', { class: 'session-topic' }, ' · ' + s.topic.replace(/^(TYT|AYT): /, '')) : null),
-      h('small', {}, [s.end_time ? fmtDur(mins) : 'Bitiş girilmedi', s.questions ? `${s.questions} soru` : null,
+      h('small', {}, [s.end_time ? fmtDur(mins) : 'Bitiş girilmedi', s.questions ? `${s.questions} soru` : null, s.pages ? `${s.pages} sayfa` : null,
         s.correct != null || s.wrong != null || s.blank != null ? `${s.correct || 0}D ${s.wrong || 0}Y ${s.blank || 0}B` : null].filter(Boolean).join(' · ')),
       s.note ? h('p', { class: 'note' }, s.note) : null),
     onDelete ? h('button', { class: 'icon-btn small danger', 'aria-label': 'Sil', onclick: () => onDelete(s) }, '×') : null);
@@ -474,9 +478,6 @@ async function studentWeeks(body) {
     h('p', { class: 'hint' }, 'Görevleri işaretlemek için "Bugün" veya "Günlük Kayıt" sekmesini kullan.'));
 }
 
-function runningKey() { return 'yks_running_' + S.user.id; }
-function getRunning() { try { return JSON.parse(localStorage.getItem(runningKey()) || 'null'); } catch { return null; } }
-function setRunning(v) { try { v ? localStorage.setItem(runningKey(), JSON.stringify(v)) : localStorage.removeItem(runningKey()); } catch { /* yok say */ } }
 
 async function studentLog(body) {
   if (!S.logDate) S.logDate = today();
@@ -503,94 +504,108 @@ async function studentLog(body) {
     taskList(dayTasks, { toggle, onChange: prog.update, empty: 'Bu gün için görev yok.' }),
     weeklyTasks.length ? h('details', { class: 'fold-inline' }, h('summary', {}, `Haftalık görevler (${weeklyTasks.length})`), taskList(weeklyTasks, { toggle })) : null);
 
-  // Ders zamanlayıcısı
-  const running = getRunning();
-  const subjSel = (val) => h('select', {}, STUDY_SUBJECTS.map(s => h('option', { value: s, selected: s === val }, s)));
-  let timerCard;
-  if (running) {
-    const mins = running.date === today() ? minutesBetween(running.start, nowTime()) : null;
-    timerCard = h('div', { class: 'card timer running' },
-      h('div', {}, h('strong', {}, `${running.subject} çalışıyorsun`),
-        h('small', {}, `Başlama ${running.start}${running.date !== today() ? ' (' + dayTitle(running.date) + ')' : ''}${mins != null ? ' · ' + fmtDur(mins) : ''}`)),
-      h('div', { class: 'row' },
-        h('button', { class: 'ghost', onclick: () => { if (confirm('Başlatılan ders iptal edilsin mi?')) { setRunning(null); rerender(); } } }, 'İptal'),
-        h('button', { class: 'primary', onclick: () => fillForm({ ...running, end: nowTime(), fromTimer: true }) }, 'Dersi bitir')));
-  } else {
-    const sel = subjSel('Matematik');
-    timerCard = h('div', { class: 'card timer' },
-      h('div', {}, h('strong', {}, 'Derse başla'), h('small', {}, 'Başlama saatini şimdi kaydeder')),
-      h('div', { class: 'row' }, sel,
-        h('button', { class: 'primary', onclick: () => { setRunning({ subject: sel.value, date: today(), start: nowTime() }); S.logDate = today(); rerender(); } }, 'Başlat')));
-  }
-
   // Çalışma kaydı formu
+  const subjSel = (val) => h('select', {}, STUDY_SUBJECTS.map(s => h('option', { value: s, selected: s === val }, s)));
   const fSubj = subjSel('Matematik');
   const fStart = h('input', { type: 'time', required: true });
   const fEnd = h('input', { type: 'time' });
   const fQ = h('input', { type: 'number', min: 0, max: 2000, inputmode: 'numeric', placeholder: '0' });
   const numIn = () => h('input', { type: 'number', min: 0, max: 2000, inputmode: 'numeric', placeholder: '0', class: 'dyb' });
   const fD = numIn(), fY = numIn(), fB = numIn();
+  const fPages = h('input', { type: 'number', min: 0, max: 2000, inputmode: 'numeric', placeholder: '0' });
   const sumDYB = () => { if (fD.value !== '' || fY.value !== '' || fB.value !== '') fQ.value = (+fD.value || 0) + (+fY.value || 0) + (+fB.value || 0); };
   [fD, fY, fB].forEach(i => i.addEventListener('input', sumDYB));
-  // Konu seçimi: önce bu haftanın plandaki konuları, sonra dersin bütün konuları
+
+  // Konu seçimi: bugünün görevleri, bu haftanın görevleri, diğer konular.
+  // Bir görev seçilirse kayıt o göreve bağlanır ve çözülen sorular göreve eklenir.
   const fTopic = h('select', {});
+  const taskInfo = h('p', { class: 'hint task-link' });
+  const taskById = new Map(tasks.map(t => [t.id, t]));
+  const taskLabel = t => {
+    const prog = t.target_questions ? ` (${t.solved_questions || 0}/${t.target_questions} ${t.unit || 'soru'})` : '';
+    return (t.done ? '✓ ' : '') + t.title + prog;
+  };
   const fillTopics = () => {
     const subj = fSubj.value;
-    const all = TOPICS[subj] || [];
-    const weekTopics = [...new Set(tasks.filter(t => t.subject === subj && /^(TYT|AYT): /.test(t.title)).map(t => t.title))];
-    const rest = all.filter(t => !weekTopics.includes(t));
+    const mine = tasks.filter(t => t.subject === subj);
+    const dayT = mine.filter(t => t.due_date === date);
+    const weekT = mine.filter(t => t.due_date !== date);
+    const used = new Set(mine.map(t => t.title));
+    const other = (TOPICS[subj] || []).filter(t => !used.has(t));
     put(fTopic,
-      h('option', { value: '' }, all.length || weekTopics.length ? 'Konu seç (isteğe bağlı)' : 'Bu ders için konu listesi yok'),
-      weekTopics.length ? h('optgroup', { label: 'Bu haftanın konuları' }, weekTopics.map(t => h('option', { value: t }, t))) : null,
-      rest.length ? h('optgroup', { label: weekTopics.length ? 'Diğer konular' : 'Konular' }, rest.map(t => h('option', { value: t }, t))) : null);
+      h('option', { value: '' }, 'Konu / görev seç (isteğe bağlı)'),
+      dayT.length ? h('optgroup', { label: date === today() ? 'Bugünün konuları' : `${dayTitle(date)} konuları` }, dayT.map(t => h('option', { value: 'task:' + t.id }, taskLabel(t)))) : null,
+      weekT.length ? h('optgroup', { label: 'Bu haftanın konuları' }, weekT.map(t => h('option', { value: 'task:' + t.id }, (t.due_date ? shortDay(t.due_date) + ' · ' : '') + taskLabel(t)))) : null,
+      other.length ? h('optgroup', { label: 'Diğer konular' }, other.map(t => h('option', { value: 'topic:' + t }, t))) : null);
+    showTaskInfo();
+  };
+  const selectedTask = () => fTopic.value.startsWith('task:') ? taskById.get(fTopic.value.slice(5)) : null;
+  const showTaskInfo = () => {
+    const t = selectedTask();
+    if (!t) { taskInfo.textContent = ''; taskInfo.hidden = true; return; }
+    taskInfo.hidden = false;
+    const u = t.unit || 'soru';
+    taskInfo.textContent = t.target_questions
+      ? (t.done ? `Bu görev tamamlanmış. Girdiğin ${u} sayısı yine de göreve eklenir.`
+        : u === 'sayfa'
+          ? `Hedef en az ${t.target_questions} sayfa, şu ana kadar ${t.solved_questions || 0} sayfa okundu. Hedefe ulaşınca görev kendiliğinden tamamlanır.`
+          : `Bu görev için ${t.target_questions} soru hedefi var, şu ana kadar ${t.solved_questions || 0} soru çözüldü. Hedefe ulaşınca görev kendiliğinden tamamlanır.`)
+      : `Girdiğin ${u} sayısı bu göreve eklenir. Görevin hedefi olmadığı için tamamlandı işaretini sen koymalısın.`;
   };
   fSubj.addEventListener('change', fillTopics);
+  fTopic.addEventListener('change', showTaskInfo);
+  // Kitap okumada soru yerine sayfa sorulur
+  const qBlock = h('div', {}), pBlock = h('label', {}, h('span', {}, 'Okunan sayfa'), fPages);
+  const syncMode = () => { const kitap = fSubj.value === 'Kitap'; qBlock.hidden = kitap; pBlock.hidden = !kitap; };
+  fSubj.addEventListener('change', syncMode);
   const fNote = h('input', { type: 'text', maxlength: 200, placeholder: 'İsteğe bağlı' });
   const fBtn = h('button', { class: 'primary', type: 'submit' }, 'Kaydet');
-  let fromTimer = false;
   const form = h('form', {
     class: 'card form', id: 'session-form', onsubmit: async e => {
       e.preventDefault();
       if (!fStart.value) return toast('Başlama saatini gir.');
+      const t = selectedTask();
+      const kitap = fSubj.value === 'Kitap';
+      const q = kitap ? 0 : Math.max(0, parseInt(fQ.value, 10) || 0);
+      const pg = kitap ? Math.max(0, parseInt(fPages.value, 10) || 0) : null;
+      const amount = (t?.unit || 'soru') === 'sayfa' ? (pg || 0) : q;
       fBtn.disabled = true;
       try {
         must(await sb.from('study_sessions').insert({
           family_id: S.family.id, student_id: S.user.id, log_date: date, subject: fSubj.value,
           start_time: fStart.value, end_time: fEnd.value || null,
-          questions: Math.max(0, parseInt(fQ.value, 10) || 0), note: fNote.value.trim() || null,
-          topic: fTopic.value || null,
-          correct: fD.value === '' ? null : Math.max(0, parseInt(fD.value, 10) || 0),
-          wrong: fY.value === '' ? null : Math.max(0, parseInt(fY.value, 10) || 0),
-          blank: fB.value === '' ? null : Math.max(0, parseInt(fB.value, 10) || 0),
+          questions: q, pages: pg, note: fNote.value.trim() || null,
+          task_id: t ? t.id : null,
+          topic: t ? t.title : (fTopic.value.startsWith('topic:') ? fTopic.value.slice(6) : null),
+          correct: kitap || fD.value === '' ? null : Math.max(0, parseInt(fD.value, 10) || 0),
+          wrong: kitap || fY.value === '' ? null : Math.max(0, parseInt(fY.value, 10) || 0),
+          blank: kitap || fB.value === '' ? null : Math.max(0, parseInt(fB.value, 10) || 0),
         }));
-        if (fromTimer) setRunning(null);
-        toast('Kaydedildi.'); rerender();
+        const total = (t?.solved_questions || 0) + amount;
+        if (t && !t.done && t.target_questions && total >= t.target_questions) toast(`Kaydedildi. "${t.title}" görevi tamamlandı!`);
+        else if (t && t.target_questions && !t.done) toast(`Kaydedildi. Görevde ${total}/${t.target_questions} ${t.unit || 'soru'}.`);
+        else toast('Kaydedildi.');
+        rerender();
       } catch (err) { toast('Kaydedilemedi: ' + trErr(err)); fBtn.disabled = false; }
     },
   },
   h('h3', {}, 'Çalışma kaydı ekle'),
   h('label', {}, h('span', {}, 'Ders'), fSubj),
   h('label', {}, h('span', {}, 'Konu'), fTopic),
+  taskInfo,
   h('label', {}, h('span', {}, 'Başlama saati'), h('div', { class: 'with-btn' }, fStart, h('button', { type: 'button', class: 'ghost', onclick: () => { fStart.value = nowTime(); } }, 'Şimdi'))),
   h('label', {}, h('span', {}, 'Bitiş saati'), h('div', { class: 'with-btn' }, fEnd, h('button', { type: 'button', class: 'ghost', onclick: () => { fEnd.value = nowTime(); } }, 'Şimdi'))),
-  h('div', { class: 'q-row' },
+  put(qBlock, h('div', { class: 'q-row' },
     h('label', { class: 'q-total' }, h('span', {}, 'Çözülen soru'), fQ),
     h('label', {}, h('span', { class: 'c-ok' }, 'Doğru'), fD),
     h('label', {}, h('span', { class: 'c-bad' }, 'Yanlış'), fY),
     h('label', {}, h('span', {}, 'Boş'), fB)),
-  h('p', { class: 'hint q-hint' }, 'Doğru, yanlış ve boşu girersen soru sayısı kendiliğinden toplanır.'),
+  h('p', { class: 'hint q-hint' }, 'Doğru, yanlış ve boşu girersen soru sayısı kendiliğinden toplanır.')),
+  pBlock,
   h('label', {}, h('span', {}, 'Not'), fNote),
   fBtn);
   fillTopics();
-
-  function fillForm(v) {
-    // Zamanlayıcı başka bir güne aitse önce o güne geç, sonra formu doldur
-    if (v.date && v.date !== date) { S.logDate = v.date; S._pendingFill = v; rerender(); return; }
-    fSubj.value = v.subject; fillTopics(); fStart.value = v.start; fEnd.value = v.end || ''; fromTimer = !!v.fromTimer;
-    form.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    setTimeout(() => fQ.focus(), 350);
-    form.classList.add('flash'); setTimeout(() => form.classList.remove('flash'), 1200);
-  }
+  syncMode();
 
   // Günün kayıtları
   const totalMin = sessions.reduce((a, s) => a + minutesBetween(s.start_time, s.end_time), 0);
@@ -608,10 +623,8 @@ async function studentLog(body) {
   // Deneme
   const examSection = examEditor(date, exams, rerender);
 
-  put(body, dateBar, taskCard, date === today() ? timerCard : null, form, dayCard, examSection);
+  put(body, dateBar, taskCard, form, dayCard, examSection);
 
-  // Zamanlayıcıdan "Dersi bitir" sonrası yeniden çizimde formu doldur
-  if (S._pendingFill) { const v = S._pendingFill; S._pendingFill = null; fillForm(v); }
 }
 
 function examEditor(date, exams, rerender) {
@@ -631,6 +644,8 @@ function examEditor(date, exams, rerender) {
       h('option', { value: 'TYT', selected: kind === 'TYT' }, 'TYT'), h('option', { value: 'AYT', selected: kind === 'AYT' }, 'AYT (Sayısal)'));
     const nameIn = h('input', { type: 'text', maxlength: 60, placeholder: 'Örn. Yayınevi adı, 3. deneme' });
     const dateIn = h('input', { type: 'date', value: date, max: today() });
+    const durH = h('input', { type: 'number', min: 0, max: 5, inputmode: 'numeric', placeholder: 'sa' });
+    const durM = h('input', { type: 'number', min: 0, max: 59, inputmode: 'numeric', placeholder: 'dk' });
     const totalEl = h('strong', {}, '0');
     const rows = EXAM_SUBJECTS[kind].map(([subj, q]) => {
       const mk = () => h('input', { type: 'number', min: 0, max: q, inputmode: 'numeric', class: 'dyb' });
@@ -667,6 +682,7 @@ function examEditor(date, exams, rerender) {
           must(await sb.from('exams').insert({
             family_id: S.family.id, student_id: S.user.id, exam_date: dateIn.value || date,
             kind, name: nameIn.value.trim() || null, results,
+            duration_min: durH.value === '' && durM.value === '' ? null : (parseInt(durH.value, 10) || 0) * 60 + (parseInt(durM.value, 10) || 0),
           }));
           toast('Deneme kaydedildi.'); rerender();
         } catch (err) { toast('Kaydedilemedi: ' + trErr(err)); saveBtn.disabled = false; }
@@ -674,6 +690,8 @@ function examEditor(date, exams, rerender) {
     },
     h('div', { class: 'two' }, h('label', {}, h('span', {}, 'Tür'), kindSel), h('label', {}, h('span', {}, 'Tarih'), dateIn)),
     h('label', {}, h('span', {}, 'Deneme adı'), nameIn),
+    h('label', {}, h('span', {}, 'Bitirme süresi'),
+      h('div', { class: 'dur-row' }, durH, h('span', {}, 'saat'), durM, h('span', {}, 'dakika'))),
     h('table', { class: 'grid entry' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Ders'), h('th', {}, 'Doğru'), h('th', {}, 'Yanlış'), h('th', {}, 'Boş'), h('th', { class: 'num' }, 'Net'))),
       h('tbody', {}, rows.map(r => r.tr))),
@@ -929,18 +947,24 @@ async function coachTasks(body, fam) {
   const subj = h('select', {}, SUBJECTS.map(s => h('option', { value: s }, s)));
   const day = h('select', {}, dayOptions(ws, defDay));
   const title = h('input', { type: 'text', required: true, maxlength: 140, placeholder: 'Örn. TYT: Üslü sayılar' });
+  const target = h('input', { type: 'number', min: 1, max: 2000, inputmode: 'numeric', placeholder: 'Örn. 50' });
+  const unitSel = h('select', {}, h('option', { value: 'soru' }, 'soru'), h('option', { value: 'sayfa' }, 'sayfa'));
+  subj.addEventListener('change', () => { unitSel.value = subj.value === 'Kitap' ? 'sayfa' : 'soru'; });
   const addBtn = h('button', { class: 'primary', type: 'submit' }, 'Ekle');
   const addForm = h('form', {
     class: 'card form', onsubmit: async e => {
       e.preventDefault(); addBtn.disabled = true;
       try {
-        must(await sb.from('tasks').insert({ family_id: fam.id, week_start: ws, due_date: day.value || null, subject: subj.value, title: title.value.trim(), sort: 1000 + tasks.length }));
+        must(await sb.from('tasks').insert({ family_id: fam.id, week_start: ws, due_date: day.value || null, subject: subj.value, title: title.value.trim(), sort: 1000 + tasks.length, target_questions: parseInt(target.value, 10) > 0 ? parseInt(target.value, 10) : null, unit: unitSel.value }));
         toast('Görev eklendi.'); rerender();
       } catch (err) { toast(trErr(err)); addBtn.disabled = false; }
     },
   }, h('h3', {}, 'Görev ekle'),
   h('div', { class: 'two' }, h('label', {}, h('span', {}, 'Gün'), day), h('label', {}, h('span', {}, 'Ders'), subj)),
-  h('label', {}, h('span', {}, 'Görev'), title), addBtn);
+  h('label', {}, h('span', {}, 'Görev'), title),
+  h('div', { class: 'two' }, h('label', {}, h('span', {}, 'Hedef (isteğe bağlı)'), target), h('label', {}, h('span', {}, 'Birim'), unitSel)),
+  h('p', { class: 'hint q-hint' }, 'Hedef girilirse öğrencinin bu göreve girdiği soru ya da sayfalar toplanır, hedefe ulaşınca görev kendiliğinden tamamlanır.'),
+  addBtn);
 
   const onDelete = async t => {
     if (!confirm(`"${t.title}" silinsin mi?`)) return;
@@ -950,19 +974,24 @@ async function coachTasks(body, fam) {
     const tIn = h('input', { type: 'text', value: t.title, maxlength: 140, required: true });
     const dSel = h('select', {}, dayOptions(ws, t.due_date));
     const sSel = h('select', {}, SUBJECTS.map(s => h('option', { value: s, selected: s === t.subject }, s)));
+    const gIn = h('input', { type: 'number', min: 1, max: 2000, inputmode: 'numeric', placeholder: 'Yok', value: t.target_questions || '' });
+    const uSel = h('select', {}, ['soru', 'sayfa'].map(u => h('option', { value: u, selected: (t.unit || 'soru') === u }, u)));
     const dlg = h('dialog', { class: 'sheet' });
     const close = () => { dlg.close(); dlg.remove(); };
     put(dlg, h('form', {
       class: 'form', onsubmit: async e => {
         e.preventDefault();
         try {
-          must(await sb.from('tasks').update({ title: tIn.value.trim(), due_date: dSel.value || null, subject: sSel.value }).eq('id', t.id));
+          must(await sb.from('tasks').update({ title: tIn.value.trim(), due_date: dSel.value || null, subject: sSel.value, target_questions: parseInt(gIn.value, 10) > 0 ? parseInt(gIn.value, 10) : null, unit: uSel.value }).eq('id', t.id));
           close(); rerender();
         } catch (err) { toast(trErr(err)); }
       },
     }, h('h3', {}, 'Görevi düzenle'),
     h('label', {}, h('span', {}, 'Görev'), tIn),
     h('div', { class: 'two' }, h('label', {}, h('span', {}, 'Gün'), dSel), h('label', {}, h('span', {}, 'Ders'), sSel)),
+    h('div', { class: 'two' },
+      h('label', {}, h('span', {}, `Hedef${t.solved_questions ? ` (şu an ${t.solved_questions})` : ''}`), gIn),
+      h('label', {}, h('span', {}, 'Birim'), uSel)),
     h('div', { class: 'row' }, h('button', { type: 'button', class: 'ghost', onclick: close }, 'Vazgeç'), h('button', { type: 'submit', class: 'primary' }, 'Kaydet'))));
     document.body.append(dlg);
     dlg.showModal();
@@ -991,7 +1020,7 @@ async function loadPlan(fam, btn, done) {
     for (const w of PLAN_WEEKS) {
       if (has.has(w.week_start)) continue;
       weeks++;
-      w.tasks.forEach((t, i) => rows.push({ family_id: fam.id, week_start: w.week_start, due_date: t.due_date, subject: t.subject, title: t.title, sort: i }));
+      w.tasks.forEach((t, i) => rows.push({ family_id: fam.id, week_start: w.week_start, due_date: t.due_date, subject: t.subject, title: t.title, sort: i, target_questions: t.target_questions ?? null, unit: t.unit || 'soru' }));
     }
     for (let i = 0; i < rows.length; i += 200) must(await sb.from('tasks').insert(rows.slice(i, i + 200)));
     toast(weeks ? `${weeks} haftaya ${rows.length} görev eklendi.` : 'Bütün haftalarda zaten görev var.');

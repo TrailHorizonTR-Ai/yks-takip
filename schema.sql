@@ -249,3 +249,114 @@ create policy exams_update on public.exams for update to authenticated
   using (student_id = auth.uid()) with check (student_id = auth.uid() and public.is_family_student(family_id));
 create policy exams_delete on public.exams for delete to authenticated
   using (student_id = auth.uid());
+
+-- ============ SORU HEDEFİ VE OTOMATİK TAMAMLAMA ============
+alter table public.tasks add column if not exists target_questions integer check (target_questions > 0);
+alter table public.tasks add column if not exists solved_questions integer not null default 0;
+alter table public.tasks add column if not exists auto_done boolean not null default false;
+alter table public.study_sessions add column if not exists task_id uuid references public.tasks(id) on delete set null;
+create index if not exists sessions_task on public.study_sessions (task_id);
+alter table public.exams add column if not exists duration_min integer check (duration_min >= 0);
+
+create or replace function public.sync_task_progress() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  tid uuid; fam uuid; total int;
+begin
+  if tg_op in ('INSERT', 'UPDATE') and new.task_id is not null then
+    select family_id into fam from public.tasks where id = new.task_id;
+    if fam is distinct from new.family_id then raise exception 'Görev bu aileye ait değil'; end if;
+  end if;
+  for tid in
+    select distinct x from unnest(array[
+      case when tg_op <> 'INSERT' then old.task_id end,
+      case when tg_op <> 'DELETE' then new.task_id end]) x where x is not null
+  loop
+    select coalesce(sum(questions), 0) into total from public.study_sessions where task_id = tid;
+    update public.tasks t set
+      solved_questions = total,
+      done      = case when t.target_questions is not null and total >= t.target_questions then true
+                       when t.auto_done then false else t.done end,
+      done_at   = case when t.target_questions is not null and total >= t.target_questions then coalesce(t.done_at, now())
+                       when t.auto_done then null else t.done_at end,
+      auto_done = case when t.target_questions is not null and total >= t.target_questions then (t.auto_done or not t.done)
+                       else false end
+    where t.id = tid;
+  end loop;
+  return null;
+end;
+$$;
+drop trigger if exists sessions_sync_task on public.study_sessions;
+create trigger sessions_sync_task after insert or update of task_id, questions or delete on public.study_sessions
+  for each row execute function public.sync_task_progress();
+
+create or replace function public.task_target_check() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if new.target_questions is not null and new.solved_questions >= new.target_questions and not new.done then
+    new.done := true; new.done_at := now(); new.auto_done := true;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists tasks_target_check on public.tasks;
+create trigger tasks_target_check before update of target_questions on public.tasks
+  for each row execute function public.task_target_check();
+
+create or replace function public.set_task_done(p_task uuid, p_done boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_family uuid;
+begin
+  select family_id into v_family from public.tasks where id = p_task;
+  if v_family is null then raise exception 'Görev bulunamadı'; end if;
+  if not (public.is_family_student(v_family) or public.is_family_coach(v_family)) then
+    raise exception 'Bu görevi değiştirme yetkin yok';
+  end if;
+  update public.tasks
+     set done = p_done, done_at = case when p_done then now() else null end, auto_done = false
+   where id = p_task;
+end;
+$$;
+revoke all on function public.sync_task_progress() from public, anon, authenticated;
+revoke all on function public.task_target_check() from public, anon, authenticated;
+revoke all on function public.set_task_done(uuid, boolean) from public, anon;
+grant execute on function public.set_task_done(uuid, boolean) to authenticated;
+
+-- ============ BİRİM (SORU / SAYFA) ============
+alter table public.tasks add column if not exists unit text not null default 'soru' check (unit in ('soru', 'sayfa'));
+alter table public.study_sessions add column if not exists pages integer check (pages >= 0);
+
+create or replace function public.sync_task_progress() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  tid uuid; fam uuid; total int; u text;
+begin
+  if tg_op in ('INSERT', 'UPDATE') and new.task_id is not null then
+    select family_id into fam from public.tasks where id = new.task_id;
+    if fam is distinct from new.family_id then raise exception 'Görev bu aileye ait değil'; end if;
+  end if;
+  for tid in
+    select distinct x from unnest(array[
+      case when tg_op <> 'INSERT' then old.task_id end,
+      case when tg_op <> 'DELETE' then new.task_id end]) x where x is not null
+  loop
+    select unit into u from public.tasks where id = tid;
+    select coalesce(sum(case when u = 'sayfa' then pages else questions end), 0) into total
+      from public.study_sessions where task_id = tid;
+    update public.tasks t set
+      solved_questions = total,
+      done      = case when t.target_questions is not null and total >= t.target_questions then true
+                       when t.auto_done then false else t.done end,
+      done_at   = case when t.target_questions is not null and total >= t.target_questions then coalesce(t.done_at, now())
+                       when t.auto_done then null else t.done_at end,
+      auto_done = case when t.target_questions is not null and total >= t.target_questions then (t.auto_done or not t.done)
+                       else false end
+    where t.id = tid;
+  end loop;
+  return null;
+end;
+$$;
+drop trigger if exists sessions_sync_task on public.study_sessions;
+create trigger sessions_sync_task after insert or update of task_id, questions, pages or delete on public.study_sessions
+  for each row execute function public.sync_task_progress();
+revoke all on function public.sync_task_progress() from public, anon, authenticated;
