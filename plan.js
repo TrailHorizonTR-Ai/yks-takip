@@ -243,3 +243,27 @@ export const PLAN_WEEKS = W.map((items, i) => {
   }));
   return { week: i + 1, week_start, tasks };
 });
+
+// Çalışma kaydındaki konu listesi: plandaki konular (sırasıyla) + her ders için ek seçenekler
+const EXTRA_TOPICS = {
+  Matematik: ['TYT: Problemler (karışık)', 'Karışık soru çözümü'],
+  Geometri: ['Karışık soru çözümü'],
+  Fizik: ['Karışık soru çözümü'], Kimya: ['Karışık soru çözümü'], Biyoloji: ['Karışık soru çözümü'],
+  Türkçe: ['TYT: Paragraf', 'TYT: Dil bilgisi (karışık)'],
+  Sosyal: ['TYT: Tarih', 'TYT: Coğrafya', 'TYT: Felsefe', 'TYT: Din kültürü'],
+  Deneme: ['TYT denemesi', 'AYT denemesi', 'Branş denemesi', 'Deneme analizi'],
+  Tekrar: ['Yanlış defteri', 'Haftalık tekrar', 'Formül tekrarı'],
+};
+export const TOPICS = (() => {
+  const t = {};
+  for (const items of W) for (const [subject, title] of items) {
+    if (!/^(TYT|AYT): /.test(title)) continue;
+    (t[subject] = t[subject] || []);
+    if (!t[subject].includes(title)) t[subject].push(title);
+  }
+  for (const [s, extra] of Object.entries(EXTRA_TOPICS)) {
+    t[s] = t[s] || [];
+    for (const x of extra) if (!t[s].includes(x)) t[s].push(x);
+  }
+  return t;
+})();

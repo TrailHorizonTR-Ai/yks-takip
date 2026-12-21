@@ -45,10 +45,18 @@ create table if not exists public.study_sessions (
   start_time time not null,
   end_time   time,
   questions  integer not null default 0 check (questions >= 0),
+  topic      text,                                  -- çalışılan konu
+  correct    integer check (correct >= 0),          -- doğru
+  wrong      integer check (wrong >= 0),            -- yanlış
+  blank      integer check (blank >= 0),            -- boş
   note       text,
   created_at timestamptz not null default now()
 );
 create index if not exists sessions_family_date on public.study_sessions (family_id, log_date);
+alter table public.study_sessions add column if not exists topic text;      -- eski kurulumlar için
+alter table public.study_sessions add column if not exists correct integer;
+alter table public.study_sessions add column if not exists wrong integer;
+alter table public.study_sessions add column if not exists blank integer;
 
 create table if not exists public.exams (
   id         uuid primary key default gen_random_uuid(),

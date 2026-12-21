@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
-import { PLAN_START, PLAN_WEEKS, EXAM_DATE } from './plan.js';
+import { PLAN_START, PLAN_WEEKS, EXAM_DATE, TOPICS } from './plan.js';
 
 // ---------- Sabitler ----------
 const SUBJECTS = ['Matematik', 'Geometri', 'Fizik', 'Kimya', 'Biyoloji', 'Türkçe', 'Sosyal', 'Deneme', 'Genel'];
@@ -10,6 +10,7 @@ const EXAM_SUBJECTS = {
   AYT: [['Matematik', 40], ['Fizik', 14], ['Kimya', 13], ['Biyoloji', 13]],
 };
 const MONTHS = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+const DAYS_SHORT = ['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz'];
 const DAYS = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar'];
 const ROLE_NAMES = { student: 'Öğrenci', parent: 'Veli', coach: 'Koç' };
 
@@ -80,7 +81,7 @@ function weekTitle(ws) {
   return n >= 1 && n <= PLAN_WEEKS.length ? `${n}. hafta · ${weekRange(ws)}` : weekRange(ws);
 }
 function dayTitle(ds) { const d = parseISO(ds); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${DAYS[(d.getDay() + 6) % 7]}`; }
-function shortDay(ds) { const d = parseISO(ds); return `${DAYS[(d.getDay() + 6) % 7].slice(0, 3)} ${d.getDate()}`; }
+function shortDay(ds) { const d = parseISO(ds); return `${DAYS_SHORT[(d.getDay() + 6) % 7]} ${d.getDate()}`; }
 function dayOptions(ws, selected) {
   const opts = [];
   for (let i = 0; i < 7; i++) {
@@ -133,7 +134,7 @@ const db = {
   tasks: (fid, ws) => sb.from('tasks').select('*').eq('family_id', fid).eq('week_start', ws)
     .order('due_date', { ascending: true, nullsFirst: false }).order('sort').order('created_at').then(must),
   todayTasksFor: (fids, ds) => sb.from('tasks').select('family_id, done').in('family_id', fids).eq('due_date', ds).then(must),
-  sessionsFor: (fids, ds) => sb.from('study_sessions').select('family_id, start_time, end_time, questions').in('family_id', fids).eq('log_date', ds).then(must),
+  sessionsFor: (fids, ds) => sb.from('study_sessions').select('family_id, start_time, end_time, questions, correct, wrong, blank').in('family_id', fids).eq('log_date', ds).then(must),
   sessions: (fid, from, to) => sb.from('study_sessions').select('*').eq('family_id', fid)
     .gte('log_date', from).lte('log_date', to).order('log_date').order('start_time').then(must),
   exams: (fid, limit = 30) => sb.from('exams').select('*').eq('family_id', fid)
@@ -407,8 +408,9 @@ function sessionRow(s, onDelete) {
   return h('div', { class: 'session' },
     h('div', { class: 'session-time' }, hm(s.start_time), h('small', {}, s.end_time ? hm(s.end_time) : '—')),
     h('div', { class: 'session-body' },
-      h('strong', {}, s.subject),
-      h('small', {}, [s.end_time ? fmtDur(mins) : 'Bitiş girilmedi', s.questions ? `${s.questions} soru` : null].filter(Boolean).join(' · ')),
+      h('strong', {}, s.subject, s.topic ? h('span', { class: 'session-topic' }, ' · ' + s.topic.replace(/^(TYT|AYT): /, '')) : null),
+      h('small', {}, [s.end_time ? fmtDur(mins) : 'Bitiş girilmedi', s.questions ? `${s.questions} soru` : null,
+        s.correct != null || s.wrong != null || s.blank != null ? `${s.correct || 0}D ${s.wrong || 0}Y ${s.blank || 0}B` : null].filter(Boolean).join(' · ')),
       s.note ? h('p', { class: 'note' }, s.note) : null),
     onDelete ? h('button', { class: 'icon-btn small danger', 'aria-label': 'Sil', onclick: () => onDelete(s) }, '×') : null);
 }
@@ -526,6 +528,23 @@ async function studentLog(body) {
   const fStart = h('input', { type: 'time', required: true });
   const fEnd = h('input', { type: 'time' });
   const fQ = h('input', { type: 'number', min: 0, max: 2000, inputmode: 'numeric', placeholder: '0' });
+  const numIn = () => h('input', { type: 'number', min: 0, max: 2000, inputmode: 'numeric', placeholder: '0', class: 'dyb' });
+  const fD = numIn(), fY = numIn(), fB = numIn();
+  const sumDYB = () => { if (fD.value !== '' || fY.value !== '' || fB.value !== '') fQ.value = (+fD.value || 0) + (+fY.value || 0) + (+fB.value || 0); };
+  [fD, fY, fB].forEach(i => i.addEventListener('input', sumDYB));
+  // Konu seçimi: önce bu haftanın plandaki konuları, sonra dersin bütün konuları
+  const fTopic = h('select', {});
+  const fillTopics = () => {
+    const subj = fSubj.value;
+    const all = TOPICS[subj] || [];
+    const weekTopics = [...new Set(tasks.filter(t => t.subject === subj && /^(TYT|AYT): /.test(t.title)).map(t => t.title))];
+    const rest = all.filter(t => !weekTopics.includes(t));
+    put(fTopic,
+      h('option', { value: '' }, all.length || weekTopics.length ? 'Konu seç (isteğe bağlı)' : 'Bu ders için konu listesi yok'),
+      weekTopics.length ? h('optgroup', { label: 'Bu haftanın konuları' }, weekTopics.map(t => h('option', { value: t }, t))) : null,
+      rest.length ? h('optgroup', { label: weekTopics.length ? 'Diğer konular' : 'Konular' }, rest.map(t => h('option', { value: t }, t))) : null);
+  };
+  fSubj.addEventListener('change', fillTopics);
   const fNote = h('input', { type: 'text', maxlength: 200, placeholder: 'İsteğe bağlı' });
   const fBtn = h('button', { class: 'primary', type: 'submit' }, 'Kaydet');
   let fromTimer = false;
@@ -539,6 +558,10 @@ async function studentLog(body) {
           family_id: S.family.id, student_id: S.user.id, log_date: date, subject: fSubj.value,
           start_time: fStart.value, end_time: fEnd.value || null,
           questions: Math.max(0, parseInt(fQ.value, 10) || 0), note: fNote.value.trim() || null,
+          topic: fTopic.value || null,
+          correct: fD.value === '' ? null : Math.max(0, parseInt(fD.value, 10) || 0),
+          wrong: fY.value === '' ? null : Math.max(0, parseInt(fY.value, 10) || 0),
+          blank: fB.value === '' ? null : Math.max(0, parseInt(fB.value, 10) || 0),
         }));
         if (fromTimer) setRunning(null);
         toast('Kaydedildi.'); rerender();
@@ -547,16 +570,23 @@ async function studentLog(body) {
   },
   h('h3', {}, 'Çalışma kaydı ekle'),
   h('label', {}, h('span', {}, 'Ders'), fSubj),
+  h('label', {}, h('span', {}, 'Konu'), fTopic),
   h('label', {}, h('span', {}, 'Başlama saati'), h('div', { class: 'with-btn' }, fStart, h('button', { type: 'button', class: 'ghost', onclick: () => { fStart.value = nowTime(); } }, 'Şimdi'))),
   h('label', {}, h('span', {}, 'Bitiş saati'), h('div', { class: 'with-btn' }, fEnd, h('button', { type: 'button', class: 'ghost', onclick: () => { fEnd.value = nowTime(); } }, 'Şimdi'))),
-  h('label', {}, h('span', {}, 'Çözülen soru sayısı'), fQ),
+  h('div', { class: 'q-row' },
+    h('label', { class: 'q-total' }, h('span', {}, 'Çözülen soru'), fQ),
+    h('label', {}, h('span', { class: 'c-ok' }, 'Doğru'), fD),
+    h('label', {}, h('span', { class: 'c-bad' }, 'Yanlış'), fY),
+    h('label', {}, h('span', {}, 'Boş'), fB)),
+  h('p', { class: 'hint q-hint' }, 'Doğru, yanlış ve boşu girersen soru sayısı kendiliğinden toplanır.'),
   h('label', {}, h('span', {}, 'Not'), fNote),
   fBtn);
+  fillTopics();
 
   function fillForm(v) {
     // Zamanlayıcı başka bir güne aitse önce o güne geç, sonra formu doldur
     if (v.date && v.date !== date) { S.logDate = v.date; S._pendingFill = v; rerender(); return; }
-    fSubj.value = v.subject; fStart.value = v.start; fEnd.value = v.end || ''; fromTimer = !!v.fromTimer;
+    fSubj.value = v.subject; fillTopics(); fStart.value = v.start; fEnd.value = v.end || ''; fromTimer = !!v.fromTimer;
     form.scrollIntoView({ behavior: 'smooth', block: 'start' });
     setTimeout(() => fQ.focus(), 350);
     form.classList.add('flash'); setTimeout(() => form.classList.remove('flash'), 1200);
@@ -658,6 +688,93 @@ function examEditor(date, exams, rerender) {
   return wrap;
 }
 
+// ---------- Analiz kutusu ----------
+function barChart(values, { labels, max, fmt, highlight = -1, onPick }) {
+  const W = 320, H = 168, L = 6, R = 6, T = 22, B = 30;
+  const n = values.length, pw = W - L - R, ph = H - T - B;
+  const step = pw / n, bw = Math.min(30, step * 0.56);
+  const top = max || Math.max(1, ...values.filter(v => v != null));
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text != null) e.textContent = text; return e; };
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img' });
+  svg.append(el('line', { x1: L, x2: W - R, y1: T, y2: T, class: 'grid' }));
+  svg.append(el('text', { x: W - R, y: T - 6, 'text-anchor': 'end', class: 'axis' }, fmt(top)));
+  svg.append(el('line', { x1: L, x2: W - R, y1: T + ph, y2: T + ph, class: 'base' }));
+  const bars = [];
+  values.forEach((v, i) => {
+    const cx = L + step * i + step / 2;
+    const g = el('g', { class: 'bar-g' + (i === highlight ? ' on' : '') });
+    if (v == null) g.append(el('rect', { x: cx - bw / 2, y: T + ph - 2, width: bw, height: 2, rx: 1, class: 'bar-none' }));
+    else {
+      const hgt = Math.max(v > 0 ? 4 : 0, (v / top) * ph);
+      // üstü yuvarlak, tabanı düz çubuk
+      const x = cx - bw / 2, y = T + ph - hgt, r = Math.min(5, hgt / 2, bw / 2);
+      g.append(el('path', { class: 'bar', d: `M${x},${T + ph} V${y + r} Q${x},${y} ${x + r},${y} H${x + bw - r} Q${x + bw},${y} ${x + bw},${y + r} V${T + ph} Z` }));
+    }
+    g.append(el('text', { x: cx, y: H - 10, 'text-anchor': 'middle', class: 'xlab' }, labels[i]));
+    g.append(el('rect', { x: L + step * i, y: 0, width: step, height: H, class: 'hit' }));
+    g.addEventListener('click', () => pick(i));
+    g.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') pick(i); });
+    bars.push(g); svg.append(g);
+  });
+  function pick(i) { bars.forEach((b, k) => b.classList.toggle('on', k === i)); onPick?.(i); }
+  return svg;
+}
+
+function analysisCard(ws, tasks, sessions) {
+  const td = today();
+  const days = [...Array(7)].map((_, i) => iso(addDays(parseISO(ws), i)));
+  const labels = DAYS_SHORT;
+  const past = ds => ds <= td;
+  const by = ds => sessions.filter(s => s.log_date === ds);
+  const mins = days.map(ds => past(ds) ? by(ds).reduce((a, s) => a + minutesBetween(s.start_time, s.end_time), 0) : null);
+  const qs = days.map(ds => past(ds) ? by(ds).reduce((a, s) => a + (s.questions || 0), 0) : null);
+  const pct = days.map(ds => { const dt = tasks.filter(t => t.due_date === ds); return dt.length && past(ds) ? Math.round(100 * dt.filter(t => t.done).length / dt.length) : null; });
+  const acc = days.map(ds => {
+    const ss = by(ds).filter(s => s.correct != null || s.wrong != null || s.blank != null);
+    const tot = ss.reduce((a, s) => a + (s.correct || 0) + (s.wrong || 0) + (s.blank || 0), 0);
+    return tot ? Math.round(100 * ss.reduce((a, s) => a + (s.correct || 0), 0) / tot) : null;
+  });
+  const sum = a => a.reduce((x, v) => x + (v || 0), 0);
+  const studied = mins.filter(v => v);
+  const dybAll = sessions.filter(s => s.correct != null || s.wrong != null || s.blank != null);
+  const dTot = dybAll.reduce((a, s) => a + (s.correct || 0), 0), aTot = dybAll.reduce((a, s) => a + (s.correct || 0) + (s.wrong || 0) + (s.blank || 0), 0);
+  const pastTasks = tasks.filter(t => t.due_date && past(t.due_date));
+  const hi = days.indexOf(td);
+  const pages = [
+    { title: 'Günlük çalışma süresi', big: fmtDur(sum(mins)), sub: studied.length ? `Çalışılan günlerde ortalama ${fmtDur(Math.round(sum(mins) / studied.length))}` : 'Bu hafta henüz çalışma kaydı yok',
+      values: mins, fmt: v => fmtDur(v), axis: v => fmtDur(Math.round(v)) },
+    { title: 'Tamamlanan görevler', big: pastTasks.length ? `%${Math.round(100 * pastTasks.filter(t => t.done).length / pastTasks.length)}` : '—', sub: 'Bugüne kadarki günlerin görevleri',
+      values: pct, max: 100, fmt: v => `%${v}`, axis: v => `%${v}` },
+    { title: 'Çözülen soru', big: `${sum(qs)} soru`, sub: qs.filter(v => v).length ? `Günlük ortalama ${Math.round(sum(qs) / qs.filter(v => v).length)} soru` : 'Bu hafta henüz soru girilmedi',
+      values: qs, fmt: v => `${v} soru`, axis: v => `${Math.round(v)}` },
+    { title: 'Doğru oranı', big: aTot ? `%${Math.round(100 * dTot / aTot)}` : '—', sub: aTot ? `${aTot} sorunun ${dTot} tanesi doğru` : 'Doğru/yanlış/boş girilen kayıt yok',
+      values: acc, max: 100, fmt: v => `%${v}`, axis: v => `%${v}` },
+  ];
+  const track = h('div', { class: 'carousel' });
+  const dots = h('div', { class: 'dots' });
+  pages.forEach((pg, i) => {
+    const readout = h('div', { class: 'readout' });
+    const show = k => {
+      const v = pg.values[k];
+      put(readout, h('span', {}, `${DAYS[k]} ${parseISO(days[k]).getDate()} ${MONTHS[parseISO(days[k]).getMonth()].slice(0, 3)}`),
+        h('strong', {}, v == null ? (days[k] > td ? 'Henüz gelmedi' : 'Veri yok') : pg.fmt(v)));
+    };
+    const chart = barChart(pg.values, { labels, max: pg.max, fmt: pg.axis, highlight: hi, onPick: show });
+    show(hi >= 0 ? hi : 6);
+    track.append(h('section', { class: 'a-page', 'aria-label': pg.title },
+      h('div', { class: 'a-head' }, h('small', {}, `${i + 1}/${pages.length} · ${pg.title}`), h('div', { class: 'a-big' }, pg.big), h('p', { class: 'hint' }, pg.sub)),
+      chart, readout));
+    dots.append(h('button', { class: i === 0 ? 'on' : '', 'aria-label': pg.title, onclick: () => track.scrollTo({ left: track.clientWidth * i, behavior: 'smooth' }) }));
+  });
+  track.addEventListener('scroll', () => {
+    const k = Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
+    [...dots.children].forEach((d, i) => d.classList.toggle('on', i === k));
+  }, { passive: true });
+  return h('div', { class: 'card analysis' }, h('h3', {}, 'Analiz'), track, dots,
+    h('p', { class: 'hint center-text' }, 'Kaydırarak diğer grafiklere geç. Bir güne dokununca değeri görünür.'));
+}
+
 // ---------- Özet (veli ve koç) ----------
 async function summaryView(body, fam, { detailed = false } = {}) {
   if (!S.summaryWeek) S.summaryWeek = thisWeek();
@@ -699,24 +816,19 @@ async function summaryView(body, fam, { detailed = false } = {}) {
     const dt = tasks.filter(t => t.due_date === ds);
     const dtDone = dt.filter(t => t.done).length;
     const taskTxt = dt.length ? `${dtDone}/${dt.length} görev` : '';
-    dayRows.push(h('details', { class: 'day' + (ss.length ? '' : ' empty-day') },
+    const dayTaskList = dt.length ? h('div', { class: 'day-tasks' }, taskList(dt)) : null;
+    dayRows.push(h('details', { class: 'day' + (ss.length || dt.length ? '' : ' empty-day') },
       h('summary', {},
         h('span', { class: 'day-name' }, DAYS[i], h('small', {}, `${parseISO(ds).getDate()} ${MONTHS[parseISO(ds).getMonth()]}${taskTxt ? ' · ' + taskTxt : ''}`)),
         ss.length
           ? h('span', { class: 'day-info' }, `${starts[0]} – ${ends.length ? ends[ends.length - 1] : '…'}`, h('small', {}, `${fmtDur(mins)} · ${q} soru`))
           : h('span', { class: 'day-info muted' }, future ? '' : 'Kayıt yok')),
-      ss.length ? h('div', { class: 'sessions' }, ss.map(s => sessionRow(s))) : null));
+      h('div', { class: 'day-body' },
+        dt.length ? h('h4', {}, `Görevler · ${dtDone}/${dt.length}`) : null, dayTaskList,
+        ss.length ? h('h4', {}, 'Dersler') : null,
+        ss.length ? h('div', { class: 'sessions' }, ss.map(s => sessionRow(s))) : null,
+        !dt.length && !ss.length ? h('p', { class: 'empty' }, 'Bu gün için görev ya da kayıt yok.') : null)));
   }
-
-  const undone = tasks.filter(t => !t.done);
-  const doneTasks = tasks.filter(t => t.done);
-  const doneTime = t => {
-    if (!t.done_at) return '';
-    const d = new Date(t.done_at);
-    return ` · ${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  };
-  const simpleList = (arr, withTime) => h('ul', { class: 'simple' }, arr.map(t => h('li', {},
-    h('span', { class: 'tag' }, t.subject), t.title, withTime ? h('small', {}, doneTime(t)) : null)));
 
   // Net gelişimi (son denemeler)
   const trend = (kind) => {
@@ -740,12 +852,8 @@ async function summaryView(body, fam, { detailed = false } = {}) {
       stat('Görev', tasks.length ? `${done}/${tasks.length}` : '—'),
       stat('Çalışma', fmtDur(totalMin)),
       stat('Soru', totalQ)),
-    h('div', { class: 'card' }, h('h3', {}, 'Gün gün çalışma'), h('p', { class: 'hint' }, 'Güne dokununca dersleri görürsün.'), dayRows),
-    h('div', { class: 'card' },
-      h('h3', {}, 'Görevler'),
-      progress(tasks).el,
-      undone.length ? h('details', { class: 'fold-inline', open: detailed }, h('summary', {}, `Kalan ${undone.length} görev`), simpleList(undone)) : null,
-      doneTasks.length ? h('details', { class: 'fold-inline' }, h('summary', {}, `Tamamlanan ${doneTasks.length} görev`), simpleList(doneTasks, true)) : null),
+    h('div', { class: 'card' }, h('h3', {}, 'Gün gün çalışma'), h('p', { class: 'hint' }, 'Güne dokununca o günün görevlerini ve derslerini görürsün.'), dayRows),
+    analysisCard(ws, tasks, sessions),
     h('div', { class: 'card' },
       h('h3', {}, 'Denemeler'),
       trend('TYT'), trend('AYT'),
