@@ -24,6 +24,7 @@ create table if not exists public.tasks (
   id         uuid primary key default gen_random_uuid(),
   family_id  uuid not null references public.families(id) on delete cascade,
   week_start date not null,
+  due_date   date,            -- görevin günü (boşsa haftalık görev)
   subject    text not null default 'Genel',
   title      text not null,
   sort       integer not null default 1000,
@@ -32,6 +33,8 @@ create table if not exists public.tasks (
   created_at timestamptz not null default now()
 );
 create index if not exists tasks_family_week on public.tasks (family_id, week_start);
+alter table public.tasks add column if not exists due_date date;  -- eski kurulumlar için
+create index if not exists tasks_family_due on public.tasks (family_id, due_date);
 
 create table if not exists public.study_sessions (
   id         uuid primary key default gen_random_uuid(),

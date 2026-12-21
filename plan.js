@@ -1,15 +1,21 @@
 // Hazır YKS 2027 sayısal planı (mezun öğrenci, kademeli başlangıç).
 // Koç panelindeki "Hazır YKS planını yükle" düğmesi bu görevleri öğrencinin hesabına ekler.
-// Her hafta Pazartesi başlar.
+// Her hafta Pazartesi başlar. Görevler, günlük ders düzenine göre haftanın günlerine dağıtılır
+// (day: 0 = Pazartesi … 6 = Pazar, null = haftalık görev).
 
 export const PLAN_START = '2026-12-21';
 export const EXAM_DATE = '2027-06-19'; // TYT
 
-const ROUTINE = [
-  ['Türkçe', 'Her gün 20 paragraf sorusu'],
-  ['Matematik', 'Her gün 15 TYT problemi'],
-  ['Genel', 'Pazar: haftalık tekrar ve yanlış defteri'],
-];
+// Günlük ders düzeni: Matematik ve Geometri her gün (Pzt–Cmt), diğer dersler belirli günlerde.
+const SUBJECT_DAYS = {
+  Matematik: [0, 1, 2, 3, 4, 5],
+  Geometri: [0, 1, 2, 3, 4, 5],
+  Fizik: [0, 3, 4],
+  Kimya: [1, 3, 4],
+  Biyoloji: [1, 2, 5],
+  Türkçe: [0, 2],
+  Sosyal: [5],
+};
 
 const W = [
   // 1 — 21 Aralık
@@ -165,7 +171,6 @@ W.push([
 // 26 — 14 Haziran (sınav haftası)
 W.push([
   ['Genel', 'Yeni konu yok, yalnızca hafif tekrar'],
-  ['Türkçe', 'Her gün 20 paragraf sorusu'], ['Matematik', 'Her gün 15 TYT problemi'],
   ['Genel', 'Sınava giriş belgesini ve kimliği hazırla'],
   ['Genel', 'Erken yat; 18 Haziran akşamı ders yok'],
 ]);
@@ -176,7 +181,65 @@ function addDays(isoDate, n) {
   return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
 }
 
+function pickDay(subject, title, used) {
+  const t = title.toLowerCase();
+  if (t.startsWith('cumartesi')) return 5;
+  if (t.startsWith('pazar')) return 6;
+  if (subject === 'Deneme') {
+    // TYT denemeleri Salı ve Cumartesi, AYT denemeleri Perşembe ve Pazar (tek deneme varsa hafta sonu)
+    const opts = title.includes('AYT') ? [3, 6] : [1, 5];
+    const key = title.includes('AYT') ? 'AYT' : 'TYT';
+    used[key] = (used[key] || 0) + 1;
+    return opts[(used[key] - 1) % opts.length];
+  }
+  if (subject === 'Genel') {
+    if (/listesini|yanlış defterinin/i.test(title)) return 6;
+    if (/giriş belgesini/i.test(title)) return 3;
+    if (/18 haziran/i.test(title)) return 4;
+    return null; // haftalık
+  }
+  return undefined; // derse göre dağıtılacak
+}
+
+function distribute(items, weekIndex, isLastWeek) {
+  const out = [];
+  const used = {};
+  const nT = items.filter(([s, t]) => s === 'Deneme' && !t.includes('AYT')).length;
+  const nA = items.filter(([s, t]) => s === 'Deneme' && t.includes('AYT')).length;
+  if (nT === 1) used.TYT = 1; // tek TYT denemesi → Cumartesi
+  if (nA === 1) used.AYT = 1; // tek AYT denemesi → Pazar
+  const bySubject = {};
+  for (const [subject, title] of items) {
+    const d = pickDay(subject, title, used);
+    if (d === undefined) (bySubject[subject] = bySubject[subject] || []).push(title);
+    else out.push([subject, title, d]);
+  }
+  // Konuları dersin günlerine eşit aralıklarla yay
+  for (const [subject, titles] of Object.entries(bySubject)) {
+    const days = SUBJECT_DAYS[subject] || [0, 1, 2, 3, 4, 5];
+    const offset = subject === 'Geometri' ? 1 : 0;
+    titles.forEach((title, i) => {
+      const slot = Math.floor((i * days.length) / titles.length);
+      out.push([subject, title, days[(slot + offset) % days.length]]);
+    });
+  }
+  // Her gün tekrarlanan rutin
+  const routineDays = isLastWeek ? [0, 1, 2, 3, 4] : [0, 1, 2, 3, 4, 5];
+  for (const d of routineDays) {
+    out.push(['Türkçe', '20 paragraf sorusu', d]);
+    out.push(['Matematik', '15 TYT problemi', d]);
+  }
+  if (!isLastWeek) out.push(['Genel', 'Haftalık tekrar ve yanlış defteri', 6]);
+  // Gün sırasına, sonra derse göre sırala
+  const ORDER = ['Matematik', 'Geometri', 'Fizik', 'Kimya', 'Biyoloji', 'Türkçe', 'Sosyal', 'Deneme', 'Genel'];
+  out.sort((a, b) => (a[2] ?? 7) - (b[2] ?? 7) || ORDER.indexOf(a[0]) - ORDER.indexOf(b[0]));
+  return out;
+}
+
 export const PLAN_WEEKS = W.map((items, i) => {
-  const tasks = i < W.length - 1 ? [...ROUTINE, ...items] : items;
-  return { week: i + 1, week_start: addDays(PLAN_START, i * 7), tasks };
+  const week_start = addDays(PLAN_START, i * 7);
+  const tasks = distribute(items, i, i === W.length - 1).map(([subject, title, day]) => ({
+    subject, title, due_date: day == null ? null : addDays(week_start, day),
+  }));
+  return { week: i + 1, week_start, tasks };
 });

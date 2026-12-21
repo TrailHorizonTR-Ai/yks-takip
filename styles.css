@@ -261,3 +261,30 @@ table.entry input.dyb { padding: 8px 4px; min-height: 40px; text-align: center; 
   opacity: 0; pointer-events: none; transition: .25s ease; z-index: 50; max-width: calc(100% - 32px); text-align: center;
 }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* Günlük görünüm */
+.task-day { display: inline-block; margin-left: 8px; font-size: .72rem; font-weight: 650; color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); border-radius: 6px; padding: 1px 6px; vertical-align: 1px; }
+.carry { border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
+.today-line { margin-top: 10px; }
+.day-block { border-top: 1px solid var(--line); }
+.day-block:first-child { border-top: 0; }
+.day-block > summary { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; cursor: pointer; list-style: none; font-weight: 650; }
+.day-block > summary::-webkit-details-marker { display: none; }
+.day-block > summary small { font-weight: 600; }
+.day-block.is-today > summary { color: var(--accent); }
+.day-block > .tasks, .day-block > .empty { padding-bottom: 10px; }
+.section-title { margin: 18px 2px 0; font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.today-card { border: 2px solid var(--accent); }
+.today-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.today-head h3 { margin: 0; font-size: 1.2rem; }
+.today-count { text-align: right; }
+.today-count strong { display: block; font-size: 1.6rem; line-height: 1.1; color: var(--accent); }
+.today-count.all strong { color: var(--ok); }
+.today-card .stats { margin: 12px 0 6px; }
+.today-card .stat-value { font-size: 1rem; }
+.grow { flex: 1; min-width: 0; padding-right: 10px; }
+.mini { margin-top: 6px; }
+.progress.small { height: 6px; margin-bottom: 3px; }
+dialog.sheet { border: 0; border-radius: 18px; padding: 18px; width: min(92vw, 460px); background: var(--card); color: var(--text); box-shadow: 0 10px 40px rgba(0, 0, 0, .3); }
+dialog.sheet::backdrop { background: rgba(10, 15, 30, .45); }
+dialog.sheet h3 { margin-bottom: 12px; }
