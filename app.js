@@ -1,0 +1,778 @@
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
+import { PLAN_START, PLAN_WEEKS, EXAM_DATE } from './plan.js';
+
+// ---------- Sabitler ----------
+const SUBJECTS = ['Matematik', 'Geometri', 'Fizik', 'Kimya', 'Biyoloji', 'Türkçe', 'Sosyal', 'Deneme', 'Genel'];
+const STUDY_SUBJECTS = ['Matematik', 'Geometri', 'Fizik', 'Kimya', 'Biyoloji', 'Türkçe', 'Sosyal', 'Deneme', 'Tekrar'];
+const EXAM_SUBJECTS = {
+  TYT: [['Türkçe', 40], ['Sosyal', 20], ['Matematik', 40], ['Fizik', 7], ['Kimya', 7], ['Biyoloji', 6]],
+  AYT: [['Matematik', 40], ['Fizik', 14], ['Kimya', 13], ['Biyoloji', 13]],
+};
+const MONTHS = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+const DAYS = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar'];
+const ROLE_NAMES = { student: 'Öğrenci', parent: 'Veli', coach: 'Koç' };
+
+const ICONS = {
+  check: '<path d="M4 12.5l5 5L20 6.5"/>',
+  calendar: '<rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+  pencil: '<path d="M14.5 5.5l4 4L8 20H4v-4z"/><path d="M12.5 7.5l4 4"/>',
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
+  home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>',
+};
+function icon(name) {
+  const t = document.createElement('template');
+  t.innerHTML = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+  return t.content.firstChild;
+}
+const app = document.getElementById('app');
+const configured = !!SUPABASE_URL && !SUPABASE_URL.startsWith('BURAYA') && !!SUPABASE_ANON_KEY && !SUPABASE_ANON_KEY.startsWith('BURAYA');
+const sb = configured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+
+const S = {
+  user: null, profile: null, family: null,
+  tab: 'week', viewWeek: null, logDate: null,
+  coachFamily: null, coachTab: 'summary', coachWeek: null, summaryWeek: null,
+};
+
+// ---------- Yardımcılar ----------
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else if (k === 'checked') el.checked = !!v;
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : String(kid));
+  }
+  return el;
+}
+function put(el, ...kids) { el.replaceChildren(...kids.flat(Infinity).filter(k => k != null && k !== false)); return el; }
+const pad = n => String(n).padStart(2, '0');
+const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseISO = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const mondayOf = d => addDays(d, -((d.getDay() + 6) % 7));
+const thisWeek = () => iso(mondayOf(new Date()));
+const shiftWeek = (ws, n) => iso(addDays(parseISO(ws), 7 * n));
+const today = () => iso(new Date());
+const nowTime = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const hm = t => (t ? String(t).slice(0, 5) : '');
+function weekNo(ws) { return Math.round((parseISO(ws) - parseISO(PLAN_START)) / (7 * 864e5)) + 1; }
+function weekRange(ws) {
+  const s = parseISO(ws), e = addDays(s, 6);
+  const left = s.getMonth() === e.getMonth() ? `${s.getDate()}` : `${s.getDate()} ${MONTHS[s.getMonth()]}`;
+  return `${left} – ${e.getDate()} ${MONTHS[e.getMonth()]}`;
+}
+function weekTitle(ws) {
+  const n = weekNo(ws);
+  return n >= 1 && n <= PLAN_WEEKS.length ? `${n}. hafta · ${weekRange(ws)}` : weekRange(ws);
+}
+function dayTitle(ds) { const d = parseISO(ds); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${DAYS[(d.getDay() + 6) % 7]}`; }
+function minutesBetween(a, b) {
+  if (!a || !b) return 0;
+  const [ah, am] = hm(a).split(':').map(Number), [bh, bm] = hm(b).split(':').map(Number);
+  let m = bh * 60 + bm - (ah * 60 + am);
+  if (m < 0) m += 1440;
+  return m;
+}
+function fmtDur(m) {
+  if (!m) return '0 dk';
+  const hrs = Math.floor(m / 60), mins = m % 60;
+  return hrs ? (mins ? `${hrs} sa ${mins} dk` : `${hrs} sa`) : `${mins} dk`;
+}
+const fmtNet = n => (Math.round(n * 100) / 100).toLocaleString('tr-TR', { maximumFractionDigits: 2 });
+const firstName = n => (n || '').trim().split(/\s+/)[0] || '';
+function daysToExam() { return Math.ceil((parseISO(EXAM_DATE) - parseISO(today())) / 864e5); }
+
+function toast(text) {
+  const t = document.getElementById('toast');
+  t.textContent = text; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 3200);
+}
+function trErr(err) {
+  const m = (err && (err.message || err.error_description)) || String(err);
+  if (/Invalid login credentials/i.test(m)) return 'E-posta veya şifre hatalı.';
+  if (/Email not confirmed/i.test(m)) return 'E-posta adresin henüz onaylanmadı. Gelen kutundaki bağlantıya tıkla.';
+  if (/already registered/i.test(m)) return 'Bu e-posta ile zaten bir hesap var. Giriş yapmayı dene.';
+  if (/Password should be/i.test(m)) return 'Şifre en az 6 karakter olmalı.';
+  if (/rate limit/i.test(m)) return 'Çok fazla deneme yapıldı. Birkaç dakika sonra tekrar dene.';
+  if (/Failed to fetch|NetworkError/i.test(m)) return 'İnternet bağlantısı yok gibi görünüyor.';
+  return m;
+}
+const spinner = () => h('div', { class: 'center' }, h('div', { class: 'spinner' }));
+async function run(fn, holder) {
+  try { await fn(); }
+  catch (err) { console.error(err); (holder || app).replaceChildren(h('div', { class: 'card err' }, 'Bir hata oluştu: ', trErr(err))); }
+}
+function must({ data, error }) { if (error) throw error; return data; }
+
+// ---------- Veri ----------
+const db = {
+  tasks: (fid, ws) => sb.from('tasks').select('*').eq('family_id', fid).eq('week_start', ws)
+    .order('sort').order('created_at').then(must),
+  sessions: (fid, from, to) => sb.from('study_sessions').select('*').eq('family_id', fid)
+    .gte('log_date', from).lte('log_date', to).order('log_date').order('start_time').then(must),
+  exams: (fid, limit = 30) => sb.from('exams').select('*').eq('family_id', fid)
+    .order('exam_date', { ascending: false }).order('created_at', { ascending: false }).limit(limit).then(must),
+  members: fid => sb.from('profiles').select('id, full_name, role').eq('family_id', fid).then(must),
+  setDone: (id, done) => sb.rpc('set_task_done', { p_task: id, p_done: done }).then(must),
+};
+
+// ---------- Başlangıç ----------
+async function boot() {
+  if (!configured) return renderNotConfigured();
+  const { data: { session } } = await sb.auth.getSession();
+  S.user = session?.user || null;
+  sb.auth.onAuthStateChange((_ev, sess) => {
+    const id = sess?.user?.id || null;
+    if (id !== (S.user?.id || null)) { S.user = sess?.user || null; setTimeout(route, 0); }
+  });
+  route();
+}
+
+async function route() {
+  if (!S.user) return renderAuth('login');
+  put(app, spinner());
+  await run(async () => {
+    const prof = must(await sb.from('profiles').select('*').eq('id', S.user.id).maybeSingle());
+    if (!prof) throw new Error('Profil bulunamadı. schema.sql dosyasının çalıştırıldığından emin ol.');
+    S.profile = prof;
+    if (prof.role === 'coach') return coachHome();
+    if (!prof.family_id) return renderJoin();
+    S.family = must(await sb.from('families').select('*').eq('id', prof.family_id).single());
+    return prof.role === 'student' ? studentApp() : parentApp();
+  });
+}
+
+async function signOut() {
+  await sb.auth.signOut();
+  Object.assign(S, { user: null, profile: null, family: null, coachFamily: null, tab: 'week' });
+  renderAuth('login');
+}
+
+function shell(title, content, { nav = null, back = null, subtitle = null } = {}) {
+  put(app, 
+    h('header', { class: 'top' },
+      back ? h('button', { class: 'link back', onclick: back }, '‹ Geri') : h('span', { class: 'top-spacer' }),
+      h('div', { class: 'top-title' }, h('div', {}, title), subtitle ? h('small', {}, subtitle) : null),
+      h('button', { class: 'link', onclick: signOut }, 'Çıkış')),
+    h('main', { class: 'content' + (nav ? ' with-nav' : '') }, content),
+    nav);
+}
+
+function renderNotConfigured() {
+  put(app, h('div', { class: 'auth-wrap' },
+    h('div', { class: 'card' },
+      h('h2', {}, 'Kurulum tamamlanmadı'),
+      h('p', {}, 'config.js dosyasına Supabase proje adresini ve anon anahtarını yazman gerekiyor. Ayrıntılar KURULUM.md dosyasında.'))));
+}
+
+// ---------- Giriş / Kayıt ----------
+function renderAuth(mode) {
+  const msg = h('p', { class: 'msg' });
+  const email = h('input', { type: 'email', autocomplete: 'email', required: true, inputmode: 'email' });
+  const pass = h('input', { type: 'password', minlength: 6, required: true, autocomplete: mode === 'login' ? 'current-password' : 'new-password' });
+  const name = h('input', { type: 'text', required: true, autocomplete: 'name' });
+  const role = h('select', {},
+    h('option', { value: 'student' }, 'Öğrenci'), h('option', { value: 'parent' }, 'Veli'), h('option', { value: 'coach' }, 'Koç / Öğretmen'));
+  const btn = h('button', { class: 'primary', type: 'submit' }, mode === 'login' ? 'Giriş yap' : 'Hesap oluştur');
+
+  const form = h('form', {
+    class: 'card auth', onsubmit: async e => {
+      e.preventDefault(); btn.disabled = true; msg.textContent = ''; msg.className = 'msg';
+      try {
+        if (mode === 'login') {
+          must(await sb.auth.signInWithPassword({ email: email.value.trim(), password: pass.value }));
+        } else if (mode === 'signup') {
+          const data = must(await sb.auth.signUp({
+            email: email.value.trim(), password: pass.value,
+            options: { data: { full_name: name.value.trim(), role: role.value }, emailRedirectTo: location.origin + location.pathname },
+          }));
+          if (!data.session) {
+            msg.textContent = 'Hesabın oluşturuldu. E-postana gelen onay bağlantısına tıkla, sonra buradan giriş yap.';
+            msg.className = 'msg ok';
+          }
+        } else {
+          must(await sb.auth.resetPasswordForEmail(email.value.trim(), { redirectTo: location.origin + location.pathname }));
+          msg.textContent = 'Şifre sıfırlama bağlantısı e-postana gönderildi.'; msg.className = 'msg ok';
+        }
+      } catch (err) { msg.textContent = trErr(err); msg.className = 'msg err'; }
+      finally { btn.disabled = false; }
+    },
+  },
+  h('h2', {}, mode === 'login' ? 'Giriş yap' : mode === 'signup' ? 'Yeni hesap' : 'Şifremi unuttum'),
+  mode === 'signup' ? [h('label', {}, h('span', {}, 'Ad Soyad'), name), h('label', {}, h('span', {}, 'Ben bir'), role)] : null,
+  h('label', {}, h('span', {}, 'E-posta'), email),
+  mode !== 'reset' ? h('label', {}, h('span', {}, 'Şifre'), pass) : null,
+  mode === 'reset' ? (btn.textContent = 'Bağlantı gönder', btn) : btn,
+  msg,
+  h('div', { class: 'auth-links' },
+    mode !== 'login' ? h('button', { type: 'button', class: 'link', onclick: () => renderAuth('login') }, 'Giriş yap') : null,
+    mode !== 'signup' ? h('button', { type: 'button', class: 'link', onclick: () => renderAuth('signup') }, 'Hesap oluştur') : null,
+    mode === 'login' ? h('button', { type: 'button', class: 'link', onclick: () => renderAuth('reset') }, 'Şifremi unuttum') : null));
+
+  put(app, h('div', { class: 'auth-wrap' },
+    h('div', { class: 'brand' }, h('img', { src: 'icons/icon-192.png', alt: '' }), h('h1', {}, 'YKS Takip'),
+      h('p', {}, 'Haftalık plan, günlük çalışma ve deneme takibi')),
+    form));
+}
+
+// Şifre sıfırlama bağlantısıyla gelindiyse yeni şifre iste
+function maybePasswordRecovery() {
+  if (!sb) return;
+  sb.auth.onAuthStateChange(ev => {
+    if (ev !== 'PASSWORD_RECOVERY') return;
+    setTimeout(() => {
+      const pass = h('input', { type: 'password', minlength: 6, required: true, autocomplete: 'new-password' });
+      const msg = h('p', { class: 'msg' });
+      put(app, h('div', { class: 'auth-wrap' }, h('form', {
+        class: 'card auth', onsubmit: async e => {
+          e.preventDefault();
+          try { must(await sb.auth.updateUser({ password: pass.value })); toast('Şifren değişti.'); route(); }
+          catch (err) { msg.textContent = trErr(err); msg.className = 'msg err'; }
+        },
+      }, h('h2', {}, 'Yeni şifre'), h('label', {}, h('span', {}, 'Yeni şifre'), pass),
+      h('button', { class: 'primary', type: 'submit' }, 'Kaydet'), msg)));
+    }, 0);
+  });
+}
+
+function renderJoin() {
+  const code = h('input', { type: 'text', maxlength: 12, required: true, autocapitalize: 'characters', autocomplete: 'off', class: 'code-input' });
+  const msg = h('p', { class: 'msg' });
+  const btn = h('button', { class: 'primary', type: 'submit' }, 'Aileye katıl');
+  shell('YKS Takip', h('form', {
+    class: 'card', onsubmit: async e => {
+      e.preventDefault(); btn.disabled = true; msg.textContent = '';
+      try { must(await sb.rpc('join_family', { p_code: code.value })); toast('Aileye katıldın.'); route(); }
+      catch (err) { msg.textContent = trErr(err); msg.className = 'msg err'; btn.disabled = false; }
+    },
+  },
+  h('h2', {}, `Hoş geldin, ${firstName(S.profile.full_name)}`),
+  h('p', {}, `Hesabın ${ROLE_NAMES[S.profile.role].toLowerCase()} olarak açıldı. Koçunun verdiği 6 haneli aile kodunu gir.`),
+  h('label', {}, h('span', {}, 'Aile kodu'), code), btn, msg));
+}
+
+// ---------- Ortak parçalar ----------
+function weekNav(ws, onChange) {
+  return h('div', { class: 'week-nav' },
+    h('button', { class: 'icon-btn', 'aria-label': 'Önceki hafta', onclick: () => onChange(shiftWeek(ws, -1)) }, '‹'),
+    h('div', { class: 'week-nav-title' }, h('strong', {}, weekTitle(ws)),
+      ws !== thisWeek() ? h('button', { class: 'link small', onclick: () => onChange(thisWeek()) }, 'Bu haftaya dön') : h('small', {}, 'Bu hafta')),
+    h('button', { class: 'icon-btn', 'aria-label': 'Sonraki hafta', onclick: () => onChange(shiftWeek(ws, 1)) }, '›'));
+}
+
+function progress(tasks) {
+  const bar = h('div', { class: 'bar' });
+  const label = h('span', {});
+  const el = h('div', { class: 'progress-wrap' }, h('div', { class: 'progress' }, bar), label);
+  const update = () => {
+    const done = tasks.filter(t => t.done).length, total = tasks.length;
+    const pct = total ? Math.round((done / total) * 100) : 0;
+    bar.style.width = pct + '%';
+    label.textContent = total ? `${done}/${total} görev · %${pct}` : 'Görev yok';
+  };
+  update();
+  return { el, update };
+}
+
+function groupTasks(tasks) {
+  const map = new Map();
+  for (const t of tasks) { if (!map.has(t.subject)) map.set(t.subject, []); map.get(t.subject).push(t); }
+  return [...map.entries()].sort((a, b) => {
+    const ia = SUBJECTS.indexOf(a[0]), ib = SUBJECTS.indexOf(b[0]);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+}
+
+// opts: toggle(t, v) → Promise | null, onChange(), onDelete(t), onEdit(t)
+function taskList(tasks, opts = {}) {
+  if (!tasks.length) return h('p', { class: 'empty' }, opts.empty || 'Bu hafta için görev yok.');
+  return h('div', { class: 'tasks' }, groupTasks(tasks).map(([subj, items]) =>
+    h('section', { class: 'task-group' },
+      h('h3', { class: 'subj subj-' + slug(subj) }, subj),
+      items.map(t => taskRow(t, opts)))));
+}
+function slug(s) { return s.toLowerCase().replace('ü', 'u').replace('ç', 'c').replace('ö', 'o').replace('ş', 's').replace('ı', 'i'); }
+
+function taskRow(t, { toggle, onChange, onDelete, onEdit }) {
+  const cb = h('input', { type: 'checkbox', checked: t.done, disabled: !toggle });
+  const row = h('div', { class: 'task' + (t.done ? ' done' : '') },
+    h('label', { class: 'task-main' }, cb, h('span', { class: 'task-title' }, t.title)),
+    onEdit ? h('button', { class: 'icon-btn small', title: 'Düzenle', 'aria-label': 'Düzenle', onclick: () => onEdit(t) }, '✎') : null,
+    onDelete ? h('button', { class: 'icon-btn small danger', title: 'Sil', 'aria-label': 'Sil', onclick: () => onDelete(t) }, '×') : null);
+  if (toggle) cb.addEventListener('change', async () => {
+    const v = cb.checked;
+    t.done = v; row.classList.toggle('done', v); onChange?.();
+    try { await toggle(t, v); }
+    catch (err) { t.done = !v; cb.checked = !v; row.classList.toggle('done', !v); onChange?.(); toast('Kaydedilemedi: ' + trErr(err)); }
+  });
+  return row;
+}
+
+function stat(label, value) { return h('div', { class: 'stat' }, h('div', { class: 'stat-value' }, value), h('div', { class: 'stat-label' }, label)); }
+
+function examTotals(e) {
+  let d = 0, y = 0, b = 0;
+  for (const r of Object.values(e.results || {})) { d += +r.d || 0; y += +r.y || 0; b += +r.b || 0; }
+  return { d, y, b, net: d - y / 4 };
+}
+
+function examCard(e, onDelete) {
+  const tot = examTotals(e);
+  const rows = (EXAM_SUBJECTS[e.kind] || []).filter(([s]) => e.results?.[s]).map(([s]) => {
+    const r = e.results[s];
+    return h('tr', {}, h('td', {}, s), h('td', {}, r.d ?? 0), h('td', {}, r.y ?? 0), h('td', {}, r.b ?? 0),
+      h('td', { class: 'num' }, fmtNet((+r.d || 0) - (+r.y || 0) / 4)));
+  });
+  return h('details', { class: 'exam' },
+    h('summary', {},
+      h('span', { class: 'pill ' + e.kind.toLowerCase() }, e.kind),
+      h('span', { class: 'exam-name' }, e.name || 'Deneme', h('small', {}, dayTitle(e.exam_date))),
+      h('strong', { class: 'exam-net' }, fmtNet(tot.net), h('small', {}, ' net'))),
+    h('table', { class: 'grid' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Ders'), h('th', {}, 'D'), h('th', {}, 'Y'), h('th', {}, 'B'), h('th', { class: 'num' }, 'Net'))),
+      h('tbody', {}, rows),
+      h('tfoot', {}, h('tr', {}, h('td', {}, 'Toplam'), h('td', {}, tot.d), h('td', {}, tot.y), h('td', {}, tot.b), h('td', { class: 'num' }, fmtNet(tot.net))))),
+    onDelete ? h('button', { class: 'link danger small', onclick: () => onDelete(e) }, 'Bu denemeyi sil') : null);
+}
+
+function sessionRow(s, onDelete) {
+  const mins = minutesBetween(s.start_time, s.end_time);
+  return h('div', { class: 'session' },
+    h('div', { class: 'session-time' }, hm(s.start_time), h('small', {}, s.end_time ? hm(s.end_time) : '—')),
+    h('div', { class: 'session-body' },
+      h('strong', {}, s.subject),
+      h('small', {}, [s.end_time ? fmtDur(mins) : 'Bitiş girilmedi', s.questions ? `${s.questions} soru` : null].filter(Boolean).join(' · ')),
+      s.note ? h('p', { class: 'note' }, s.note) : null),
+    onDelete ? h('button', { class: 'icon-btn small danger', 'aria-label': 'Sil', onclick: () => onDelete(s) }, '×') : null);
+}
+
+// ---------- Öğrenci ----------
+function studentApp() {
+  const tabs = [['week', 'Bu Hafta', 'check'], ['weeks', 'Haftalar', 'calendar'], ['log', 'Günlük Kayıt', 'pencil']];
+  const nav = h('nav', { class: 'tabs' }, tabs.map(([k, label, ic]) =>
+    h('button', { class: S.tab === k ? 'active' : '', onclick: () => { S.tab = k; studentApp(); } },
+      h('span', { class: 'tab-icon' }, icon(ic)), h('span', {}, label))));
+  const body = h('div', {}, spinner());
+  shell(`Merhaba, ${firstName(S.profile.full_name)}`, body, { nav, subtitle: S.family.name });
+  const view = { week: studentWeek, weeks: studentWeeks, log: studentLog }[S.tab];
+  run(() => view(body), body);
+}
+
+async function studentWeek(body) {
+  const ws = thisWeek();
+  const tasks = await db.tasks(S.family.id, ws);
+  const prog = progress(tasks);
+  const left = daysToExam();
+  put(body, 
+    h('div', { class: 'hero' },
+      h('div', {}, h('h2', {}, 'Bu haftanın görevleri'), h('p', {}, weekTitle(ws))),
+      left > 0 ? h('div', { class: 'countdown' }, h('strong', {}, left), h('small', {}, "gün TYT'ye")) : null),
+    h('div', { class: 'card' }, prog.el),
+    h('div', { class: 'card' }, taskList(tasks, { toggle: (t, v) => db.setDone(t.id, v), onChange: prog.update })));
+}
+
+async function studentWeeks(body) {
+  if (!S.viewWeek) S.viewWeek = shiftWeek(thisWeek(), 1);
+  const ws = S.viewWeek;
+  const tasks = await db.tasks(S.family.id, ws);
+  const prog = progress(tasks);
+  put(body, 
+    weekNav(ws, w => { S.viewWeek = w; put(body, spinner()); run(() => studentWeeks(body), body); }),
+    h('div', { class: 'card' }, prog.el),
+    h('div', { class: 'card' }, taskList(tasks, { empty: 'Bu hafta için henüz görev eklenmemiş.' })),
+    h('p', { class: 'hint' }, 'Görevleri işaretlemek için "Bu Hafta" veya "Günlük Kayıt" sekmesini kullan.'));
+}
+
+function runningKey() { return 'yks_running_' + S.user.id; }
+function getRunning() { try { return JSON.parse(localStorage.getItem(runningKey()) || 'null'); } catch { return null; } }
+function setRunning(v) { try { v ? localStorage.setItem(runningKey(), JSON.stringify(v)) : localStorage.removeItem(runningKey()); } catch { /* yok say */ } }
+
+async function studentLog(body) {
+  if (!S.logDate) S.logDate = today();
+  const date = S.logDate;
+  const ws = iso(mondayOf(parseISO(date)));
+  const [tasks, sessions, exams] = await Promise.all([
+    db.tasks(S.family.id, ws), db.sessions(S.family.id, date, date), db.exams(S.family.id, 10)]);
+  const rerender = () => run(() => studentLog(body), body);
+
+  // Tarih seçimi
+  const dateInput = h('input', { type: 'date', value: date, max: today(), onchange: e => { if (e.target.value) { S.logDate = e.target.value; rerender(); } } });
+  const dateBar = h('div', { class: 'date-bar' },
+    h('button', { class: 'icon-btn', 'aria-label': 'Önceki gün', onclick: () => { S.logDate = iso(addDays(parseISO(date), -1)); rerender(); } }, '‹'),
+    h('div', { class: 'date-title' }, h('strong', {}, dayTitle(date)), dateInput),
+    h('button', { class: 'icon-btn', 'aria-label': 'Sonraki gün', disabled: date >= today(), onclick: () => { S.logDate = iso(addDays(parseISO(date), 1)); rerender(); } }, '›'));
+
+  // Haftanın görevleri
+  const prog = progress(tasks);
+  const taskCard = h('details', { class: 'card fold', open: true },
+    h('summary', {}, h('h3', {}, 'Bu haftanın görevleri'), prog.el),
+    taskList(tasks, { toggle: (t, v) => db.setDone(t.id, v), onChange: prog.update }));
+
+  // Ders zamanlayıcısı
+  const running = getRunning();
+  const subjSel = (val) => h('select', {}, STUDY_SUBJECTS.map(s => h('option', { value: s, selected: s === val }, s)));
+  let timerCard;
+  if (running) {
+    const mins = running.date === today() ? minutesBetween(running.start, nowTime()) : null;
+    timerCard = h('div', { class: 'card timer running' },
+      h('div', {}, h('strong', {}, `${running.subject} çalışıyorsun`),
+        h('small', {}, `Başlama ${running.start}${running.date !== today() ? ' (' + dayTitle(running.date) + ')' : ''}${mins != null ? ' · ' + fmtDur(mins) : ''}`)),
+      h('div', { class: 'row' },
+        h('button', { class: 'ghost', onclick: () => { if (confirm('Başlatılan ders iptal edilsin mi?')) { setRunning(null); rerender(); } } }, 'İptal'),
+        h('button', { class: 'primary', onclick: () => fillForm({ ...running, end: nowTime(), fromTimer: true }) }, 'Dersi bitir')));
+  } else {
+    const sel = subjSel('Matematik');
+    timerCard = h('div', { class: 'card timer' },
+      h('div', {}, h('strong', {}, 'Derse başla'), h('small', {}, 'Başlama saatini şimdi kaydeder')),
+      h('div', { class: 'row' }, sel,
+        h('button', { class: 'primary', onclick: () => { setRunning({ subject: sel.value, date: today(), start: nowTime() }); S.logDate = today(); rerender(); } }, 'Başlat')));
+  }
+
+  // Çalışma kaydı formu
+  const fSubj = subjSel('Matematik');
+  const fStart = h('input', { type: 'time', required: true });
+  const fEnd = h('input', { type: 'time' });
+  const fQ = h('input', { type: 'number', min: 0, max: 2000, inputmode: 'numeric', placeholder: '0' });
+  const fNote = h('input', { type: 'text', maxlength: 200, placeholder: 'İsteğe bağlı' });
+  const fBtn = h('button', { class: 'primary', type: 'submit' }, 'Kaydet');
+  let fromTimer = false;
+  const form = h('form', {
+    class: 'card form', id: 'session-form', onsubmit: async e => {
+      e.preventDefault();
+      if (!fStart.value) return toast('Başlama saatini gir.');
+      fBtn.disabled = true;
+      try {
+        must(await sb.from('study_sessions').insert({
+          family_id: S.family.id, student_id: S.user.id, log_date: date, subject: fSubj.value,
+          start_time: fStart.value, end_time: fEnd.value || null,
+          questions: Math.max(0, parseInt(fQ.value, 10) || 0), note: fNote.value.trim() || null,
+        }));
+        if (fromTimer) setRunning(null);
+        toast('Kaydedildi.'); rerender();
+      } catch (err) { toast('Kaydedilemedi: ' + trErr(err)); fBtn.disabled = false; }
+    },
+  },
+  h('h3', {}, 'Çalışma kaydı ekle'),
+  h('label', {}, h('span', {}, 'Ders'), fSubj),
+  h('label', {}, h('span', {}, 'Başlama saati'), h('div', { class: 'with-btn' }, fStart, h('button', { type: 'button', class: 'ghost', onclick: () => { fStart.value = nowTime(); } }, 'Şimdi'))),
+  h('label', {}, h('span', {}, 'Bitiş saati'), h('div', { class: 'with-btn' }, fEnd, h('button', { type: 'button', class: 'ghost', onclick: () => { fEnd.value = nowTime(); } }, 'Şimdi'))),
+  h('label', {}, h('span', {}, 'Çözülen soru sayısı'), fQ),
+  h('label', {}, h('span', {}, 'Not'), fNote),
+  fBtn);
+
+  function fillForm(v) {
+    // Zamanlayıcı başka bir güne aitse önce o güne geç, sonra formu doldur
+    if (v.date && v.date !== date) { S.logDate = v.date; S._pendingFill = v; rerender(); return; }
+    fSubj.value = v.subject; fStart.value = v.start; fEnd.value = v.end || ''; fromTimer = !!v.fromTimer;
+    form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => fQ.focus(), 350);
+    form.classList.add('flash'); setTimeout(() => form.classList.remove('flash'), 1200);
+  }
+
+  // Günün kayıtları
+  const totalMin = sessions.reduce((a, s) => a + minutesBetween(s.start_time, s.end_time), 0);
+  const totalQ = sessions.reduce((a, s) => a + (s.questions || 0), 0);
+  const delSession = async s => {
+    if (!confirm(`${s.subject} ${hm(s.start_time)} kaydı silinsin mi?`)) return;
+    try { must(await sb.from('study_sessions').delete().eq('id', s.id)); rerender(); } catch (err) { toast(trErr(err)); }
+  };
+  const dayCard = h('div', { class: 'card' },
+    h('h3', {}, 'Günün kayıtları'),
+    h('div', { class: 'stats' }, stat('Toplam süre', fmtDur(totalMin)), stat('Çözülen soru', totalQ),
+      stat('İlk başlama', sessions[0] ? hm(sessions[0].start_time) : '—')),
+    sessions.length ? h('div', { class: 'sessions' }, sessions.map(s => sessionRow(s, delSession))) : h('p', { class: 'empty' }, 'Bu gün için kayıt yok.'));
+
+  // Deneme
+  const examSection = examEditor(date, exams, rerender);
+
+  put(body, dateBar, date === today() ? timerCard : null, form, dayCard, taskCard, examSection);
+
+  // Zamanlayıcıdan "Dersi bitir" sonrası yeniden çizimde formu doldur
+  if (S._pendingFill) { const v = S._pendingFill; S._pendingFill = null; fillForm(v); }
+}
+
+function examEditor(date, exams, rerender) {
+  const wrap = h('div', { class: 'card' });
+  const list = h('div', { class: 'exams' });
+  const delExam = async e => {
+    if (!confirm('Bu deneme silinsin mi?')) return;
+    try { must(await sb.from('exams').delete().eq('id', e.id)); rerender(); } catch (err) { toast(trErr(err)); }
+  };
+  list.append(...(exams.length ? exams.map(e => examCard(e, delExam)) : [h('p', { class: 'empty' }, 'Henüz deneme girilmedi.')]));
+
+  const openBtn = h('button', { class: 'primary block', onclick: () => { openBtn.hidden = true; put(formHolder, buildForm('TYT')); } }, '+ Deneme sonucu ekle');
+  const formHolder = h('div', {});
+
+  function buildForm(kind) {
+    const kindSel = h('select', { onchange: () => put(formHolder, buildForm(kindSel.value)) },
+      h('option', { value: 'TYT', selected: kind === 'TYT' }, 'TYT'), h('option', { value: 'AYT', selected: kind === 'AYT' }, 'AYT (Sayısal)'));
+    const nameIn = h('input', { type: 'text', maxlength: 60, placeholder: 'Örn. Yayınevi adı, 3. deneme' });
+    const dateIn = h('input', { type: 'date', value: date, max: today() });
+    const totalEl = h('strong', {}, '0');
+    const rows = EXAM_SUBJECTS[kind].map(([subj, q]) => {
+      const mk = () => h('input', { type: 'number', min: 0, max: q, inputmode: 'numeric', class: 'dyb' });
+      const d = mk(), y = mk(), b = mk(); let bTouched = false;
+      const netEl = h('td', { class: 'num' }, '0');
+      const recalc = () => {
+        const dv = +d.value || 0, yv = +y.value || 0;
+        if (!bTouched && (d.value !== '' || y.value !== '')) b.value = Math.max(0, q - dv - yv);
+        const over = dv + yv + (+b.value || 0) > q;
+        [d, y, b].forEach(i => i.classList.toggle('bad', over));
+        netEl.textContent = fmtNet(dv - yv / 4);
+        totalEl.textContent = fmtNet(rows.reduce((a, r) => a + r.net(), 0));
+      };
+      d.addEventListener('input', recalc); y.addEventListener('input', recalc);
+      b.addEventListener('input', () => { bTouched = b.value !== ''; recalc(); });
+      return {
+        subj, q, d, y, b,
+        net: () => (+d.value || 0) - (+y.value || 0) / 4,
+        valid: () => (+d.value || 0) + (+y.value || 0) + (+b.value || 0) <= q,
+        filled: () => d.value !== '' || y.value !== '' || b.value !== '',
+        tr: h('tr', {}, h('td', {}, subj, h('small', {}, ` /${q}`)), h('td', {}, d), h('td', {}, y), h('td', {}, b), netEl),
+      };
+    });
+    const saveBtn = h('button', { class: 'primary', type: 'submit' }, 'Denemeyi kaydet');
+    return h('form', {
+      class: 'form exam-form', onsubmit: async e => {
+        e.preventDefault();
+        if (rows.some(r => !r.valid())) return toast('Bazı derslerde D+Y+B soru sayısını aşıyor.');
+        if (!rows.some(r => r.filled())) return toast('En az bir dersin sonucunu gir.');
+        const results = {};
+        for (const r of rows) if (r.filled()) results[r.subj] = { d: +r.d.value || 0, y: +r.y.value || 0, b: +r.b.value || 0 };
+        saveBtn.disabled = true;
+        try {
+          must(await sb.from('exams').insert({
+            family_id: S.family.id, student_id: S.user.id, exam_date: dateIn.value || date,
+            kind, name: nameIn.value.trim() || null, results,
+          }));
+          toast('Deneme kaydedildi.'); rerender();
+        } catch (err) { toast('Kaydedilemedi: ' + trErr(err)); saveBtn.disabled = false; }
+      },
+    },
+    h('div', { class: 'two' }, h('label', {}, h('span', {}, 'Tür'), kindSel), h('label', {}, h('span', {}, 'Tarih'), dateIn)),
+    h('label', {}, h('span', {}, 'Deneme adı'), nameIn),
+    h('table', { class: 'grid entry' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Ders'), h('th', {}, 'Doğru'), h('th', {}, 'Yanlış'), h('th', {}, 'Boş'), h('th', { class: 'num' }, 'Net'))),
+      h('tbody', {}, rows.map(r => r.tr))),
+    h('p', { class: 'total-net' }, 'Toplam net: ', totalEl),
+    h('p', { class: 'hint' }, 'Doğru ve yanlışı girince boş kendiliğinden hesaplanır. Net = doğru − yanlış ÷ 4.'),
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'ghost', onclick: () => { put(formHolder, ); openBtn.hidden = false; } }, 'Vazgeç'),
+      saveBtn));
+  }
+
+  wrap.append(h('h3', {}, 'Denemeler'), openBtn, formHolder, list);
+  return wrap;
+}
+
+// ---------- Özet (veli ve koç) ----------
+async function summaryView(body, fam, { detailed = false } = {}) {
+  if (!S.summaryWeek) S.summaryWeek = thisWeek();
+  const ws = S.summaryWeek, we = shiftWeek(ws, 1);
+  const weEnd = iso(addDays(parseISO(we), -1));
+  const [tasks, sessions, exams, members] = await Promise.all([
+    db.tasks(fam.id, ws), db.sessions(fam.id, ws, weEnd), db.exams(fam.id, detailed ? 30 : 6), db.members(fam.id)]);
+  const student = members.find(m => m.role === 'student');
+  const done = tasks.filter(t => t.done).length;
+  const totalMin = sessions.reduce((a, s) => a + minutesBetween(s.start_time, s.end_time), 0);
+  const totalQ = sessions.reduce((a, s) => a + (s.questions || 0), 0);
+  const rerender = () => run(() => summaryView(body, fam, { detailed }), body);
+
+  // Gün gün
+  const dayRows = [];
+  for (let i = 0; i < 7; i++) {
+    const ds = iso(addDays(parseISO(ws), i));
+    const ss = sessions.filter(s => s.log_date === ds);
+    const mins = ss.reduce((a, s) => a + minutesBetween(s.start_time, s.end_time), 0);
+    const q = ss.reduce((a, s) => a + (s.questions || 0), 0);
+    const starts = ss.map(s => hm(s.start_time)).sort();
+    const ends = ss.filter(s => s.end_time).map(s => hm(s.end_time)).sort();
+    const future = ds > today();
+    dayRows.push(h('details', { class: 'day' + (ss.length ? '' : ' empty-day') },
+      h('summary', {},
+        h('span', { class: 'day-name' }, DAYS[i], h('small', {}, `${parseISO(ds).getDate()} ${MONTHS[parseISO(ds).getMonth()]}`)),
+        ss.length
+          ? h('span', { class: 'day-info' }, `${starts[0]} – ${ends.length ? ends[ends.length - 1] : '…'}`, h('small', {}, `${fmtDur(mins)} · ${q} soru`))
+          : h('span', { class: 'day-info muted' }, future ? '' : 'Kayıt yok')),
+      ss.length ? h('div', { class: 'sessions' }, ss.map(s => sessionRow(s))) : null));
+  }
+
+  const undone = tasks.filter(t => !t.done);
+  const doneTasks = tasks.filter(t => t.done);
+  const doneTime = t => {
+    if (!t.done_at) return '';
+    const d = new Date(t.done_at);
+    return ` · ${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const simpleList = (arr, withTime) => h('ul', { class: 'simple' }, arr.map(t => h('li', {},
+    h('span', { class: 'tag' }, t.subject), t.title, withTime ? h('small', {}, doneTime(t)) : null)));
+
+  // Net gelişimi (son denemeler)
+  const trend = (kind) => {
+    const list = exams.filter(e => e.kind === kind).slice(0, 8).reverse();
+    if (list.length < 2) return null;
+    const nets = list.map(e => examTotals(e).net);
+    const max = Math.max(...nets, 1);
+    return h('div', { class: 'trend' }, h('small', {}, `${kind} son ${list.length} deneme`),
+      h('div', { class: 'bars' }, list.map((e, i) => h('div', { class: 'bar-col', title: `${dayTitle(e.exam_date)}: ${fmtNet(nets[i])} net` },
+        h('span', { class: 'bar-val' }, fmtNet(nets[i])),
+        h('div', { class: 'bar-fill ' + kind.toLowerCase(), style: `height:${Math.max(6, (nets[i] / max) * 100)}%` })))));
+  };
+
+  put(body, 
+    h('div', { class: 'hero' }, h('div', {}, h('h2', {}, student ? student.full_name : 'Öğrenci henüz katılmadı'),
+      h('p', {}, student ? 'Haftalık özet' : `Aile kodu: ${fam.invite_code}`))),
+    weekNav(ws, w => { S.summaryWeek = w; put(body, spinner()); rerender(); }),
+    h('div', { class: 'stats big' },
+      stat('Görev', tasks.length ? `${done}/${tasks.length}` : '—'),
+      stat('Çalışma', fmtDur(totalMin)),
+      stat('Soru', totalQ)),
+    h('div', { class: 'card' }, h('h3', {}, 'Gün gün çalışma'), h('p', { class: 'hint' }, 'Güne dokununca dersleri görürsün.'), dayRows),
+    h('div', { class: 'card' },
+      h('h3', {}, 'Görevler'),
+      progress(tasks).el,
+      undone.length ? h('details', { class: 'fold-inline', open: detailed }, h('summary', {}, `Kalan ${undone.length} görev`), simpleList(undone)) : null,
+      doneTasks.length ? h('details', { class: 'fold-inline' }, h('summary', {}, `Tamamlanan ${doneTasks.length} görev`), simpleList(doneTasks, true)) : null),
+    h('div', { class: 'card' },
+      h('h3', {}, 'Denemeler'),
+      trend('TYT'), trend('AYT'),
+      exams.length ? h('div', { class: 'exams' }, exams.map(e => examCard(e))) : h('p', { class: 'empty' }, 'Henüz deneme girilmedi.')));
+}
+
+function parentApp() {
+  const body = h('div', {}, spinner());
+  shell('YKS Takip', body, { subtitle: `Veli · ${S.family.name}` });
+  run(() => summaryView(body, S.family), body);
+}
+
+// ---------- Koç ----------
+async function coachHome() {
+  if (S.coachFamily) return coachStudent(S.coachFamily);
+  const body = h('div', {}, spinner());
+  shell('Öğrencilerim', body, { subtitle: S.profile.full_name });
+  await run(async () => {
+    const fams = must(await sb.from('families').select('*').eq('coach_id', S.user.id).order('created_at'));
+    const nameIn = h('input', { type: 'text', required: true, maxlength: 60, placeholder: 'Örn. Ali Yılmaz' });
+    const addBtn = h('button', { class: 'primary', type: 'submit' }, 'Öğrenci ekle');
+    const addForm = h('form', {
+      class: 'card form', onsubmit: async e => {
+        e.preventDefault(); addBtn.disabled = true;
+        try {
+          const fam = must(await sb.from('families').insert({ name: nameIn.value.trim(), coach_id: S.user.id }).select().single());
+          toast(`Aile kodu: ${fam.invite_code}`);
+          S.coachFamily = fam; S.coachTab = 'family'; coachStudent(fam);
+        } catch (err) { toast(trErr(err)); addBtn.disabled = false; }
+      },
+    }, h('h3', {}, 'Yeni öğrenci'), h('p', { class: 'hint' }, 'Her öğrenci için bir aile oluşur. Öğrenci ve velisi aynı kodla katılır.'),
+    h('label', {}, h('span', {}, 'Öğrencinin adı'), nameIn), addBtn);
+
+    put(body, 
+      fams.length ? h('div', { class: 'card list' }, fams.map(f => h('button', {
+        class: 'list-item', onclick: () => { S.coachFamily = f; S.coachTab = 'summary'; S.summaryWeek = null; S.coachWeek = null; coachStudent(f); },
+      }, h('div', {}, h('strong', {}, f.name), h('small', {}, `Aile kodu: ${f.invite_code}`)), h('span', { class: 'chev' }, '›'))))
+        : h('div', { class: 'card' }, h('p', {}, 'Henüz öğrenci eklemedin. Aşağıdan ilk öğrencini ekle.')),
+      addForm);
+  }, body);
+}
+
+function coachStudent(fam) {
+  const tabs = [['summary', 'Özet', 'chart'], ['tasks', 'Görevler', 'check'], ['family', 'Aile', 'home']];
+  const nav = h('nav', { class: 'tabs' }, tabs.map(([k, label, ic]) =>
+    h('button', { class: S.coachTab === k ? 'active' : '', onclick: () => { S.coachTab = k; coachStudent(fam); } },
+      h('span', { class: 'tab-icon' }, icon(ic)), h('span', {}, label))));
+  const body = h('div', {}, spinner());
+  shell(fam.name, body, { nav, back: () => { S.coachFamily = null; coachHome(); }, subtitle: 'Koç paneli' });
+  const view = { summary: b => summaryView(b, fam, { detailed: true }), tasks: b => coachTasks(b, fam), family: b => coachFamilyTab(b, fam) }[S.coachTab];
+  run(() => view(body), body);
+}
+
+async function coachTasks(body, fam) {
+  if (!S.coachWeek) S.coachWeek = thisWeek();
+  const ws = S.coachWeek;
+  const tasks = await db.tasks(fam.id, ws);
+  const rerender = () => run(() => coachTasks(body, fam), body);
+  const prog = progress(tasks);
+
+  const subj = h('select', {}, SUBJECTS.map(s => h('option', { value: s }, s)));
+  const title = h('input', { type: 'text', required: true, maxlength: 140, placeholder: 'Örn. TYT: Üslü sayılar' });
+  const addBtn = h('button', { class: 'primary', type: 'submit' }, 'Ekle');
+  const addForm = h('form', {
+    class: 'card form', onsubmit: async e => {
+      e.preventDefault(); addBtn.disabled = true;
+      try {
+        must(await sb.from('tasks').insert({ family_id: fam.id, week_start: ws, subject: subj.value, title: title.value.trim(), sort: 1000 + tasks.length }));
+        rerender();
+      } catch (err) { toast(trErr(err)); addBtn.disabled = false; }
+    },
+  }, h('h3', {}, 'Bu haftaya görev ekle'), h('div', { class: 'two' }, h('label', {}, h('span', {}, 'Ders'), subj), h('label', {}, h('span', {}, 'Görev'), title)), addBtn);
+
+  const onDelete = async t => {
+    if (!confirm(`"${t.title}" silinsin mi?`)) return;
+    try { must(await sb.from('tasks').delete().eq('id', t.id)); rerender(); } catch (err) { toast(trErr(err)); }
+  };
+  const onEdit = async t => {
+    const v = prompt('Görevi düzenle', t.title);
+    if (v == null || !v.trim() || v.trim() === t.title) return;
+    try { must(await sb.from('tasks').update({ title: v.trim() }).eq('id', t.id)); rerender(); } catch (err) { toast(trErr(err)); }
+  };
+
+  const planBtn = h('button', { class: 'ghost block', onclick: () => loadPlan(fam, planBtn, rerender) }, 'Hazır YKS planını yükle (26 hafta)');
+
+  put(body, 
+    weekNav(ws, w => { S.coachWeek = w; put(body, spinner()); rerender(); }),
+    h('div', { class: 'card' }, prog.el),
+    h('div', { class: 'card' }, taskList(tasks, { toggle: (t, v) => db.setDone(t.id, v), onChange: prog.update, onDelete, onEdit })),
+    addForm,
+    h('div', { class: 'card' }, h('h3', {}, 'Hazır plan'),
+      h('p', { class: 'hint' }, '21 Aralık 2026 – 18 Haziran 2027 arası mezun öğrenci planındaki bütün haftalık görevleri ekler. Görevi olan haftalara dokunulmaz.'),
+      planBtn));
+}
+
+async function loadPlan(fam, btn, done) {
+  if (!confirm('Hazır plan bu öğrenciye yüklensin mi? Zaten görevi olan haftalar atlanır.')) return;
+  btn.disabled = true; btn.textContent = 'Yükleniyor…';
+  try {
+    const existing = must(await sb.from('tasks').select('week_start').eq('family_id', fam.id));
+    const has = new Set(existing.map(r => r.week_start));
+    const rows = [];
+    let weeks = 0;
+    for (const w of PLAN_WEEKS) {
+      if (has.has(w.week_start)) continue;
+      weeks++;
+      w.tasks.forEach(([subject, title], i) => rows.push({ family_id: fam.id, week_start: w.week_start, subject, title, sort: i }));
+    }
+    for (let i = 0; i < rows.length; i += 200) must(await sb.from('tasks').insert(rows.slice(i, i + 200)));
+    toast(weeks ? `${weeks} haftaya ${rows.length} görev eklendi.` : 'Bütün haftalarda zaten görev var.');
+    done();
+  } catch (err) { toast('Yüklenemedi: ' + trErr(err)); btn.disabled = false; btn.textContent = 'Hazır YKS planını yükle (26 hafta)'; }
+}
+
+async function coachFamilyTab(body, fam) {
+  const members = await db.members(fam.id);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(fam.invite_code); toast('Kod kopyalandı.'); } catch { toast(fam.invite_code); }
+  };
+  const share = navigator.share ? () => navigator.share({ title: 'YKS Takip', text: `YKS Takip uygulamasına katılmak için aile kodu: ${fam.invite_code}`, url: location.origin + location.pathname }).catch(() => {}) : null;
+  const order = { student: 0, parent: 1 };
+  put(body, 
+    h('div', { class: 'card code-card' },
+      h('small', {}, 'Aile kodu'), h('div', { class: 'big-code' }, fam.invite_code),
+      h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: copy }, 'Kopyala'), share ? h('button', { class: 'primary', onclick: share }, 'Paylaş') : null),
+      h('p', { class: 'hint' }, 'Öğrenci ve veli siteyi açar, kendi rolüyle hesap oluşturur ve bu kodu girer.')),
+    h('div', { class: 'card' }, h('h3', {}, 'Üyeler'),
+      members.length
+        ? h('ul', { class: 'simple' }, members.sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9))
+          .map(m => h('li', {}, h('span', { class: 'tag' }, ROLE_NAMES[m.role] || m.role), m.full_name || '(adsız)')))
+        : h('p', { class: 'empty' }, 'Henüz kimse katılmadı.')));
+}
+
+maybePasswordRecovery();
+boot().catch(err => put(app, h('div', { class: 'card err' }, 'Uygulama başlatılamadı: ', trErr(err))));

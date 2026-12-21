@@ -1,0 +1,230 @@
+-- YKS Takip — Supabase veritabanı şeması
+-- Supabase panelinde: SQL Editor → New query → bu dosyanın tamamını yapıştır → Run.
+-- Dosya tekrar çalıştırılabilir (var olan nesneler güncellenir).
+
+-- ============ TABLOLAR ============
+
+create table if not exists public.families (
+  id          uuid primary key default gen_random_uuid(),
+  name        text not null,
+  coach_id    uuid not null references auth.users(id) on delete cascade,
+  invite_code text not null unique default upper(substr(md5(random()::text || clock_timestamp()::text), 1, 6)),
+  created_at  timestamptz not null default now()
+);
+
+create table if not exists public.profiles (
+  id         uuid primary key references auth.users(id) on delete cascade,
+  full_name  text not null default '',
+  role       text not null default 'student' check (role in ('student', 'parent', 'coach')),
+  family_id  uuid references public.families(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.tasks (
+  id         uuid primary key default gen_random_uuid(),
+  family_id  uuid not null references public.families(id) on delete cascade,
+  week_start date not null,
+  subject    text not null default 'Genel',
+  title      text not null,
+  sort       integer not null default 1000,
+  done       boolean not null default false,
+  done_at    timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists tasks_family_week on public.tasks (family_id, week_start);
+
+create table if not exists public.study_sessions (
+  id         uuid primary key default gen_random_uuid(),
+  family_id  uuid not null references public.families(id) on delete cascade,
+  student_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  log_date   date not null,
+  subject    text not null,
+  start_time time not null,
+  end_time   time,
+  questions  integer not null default 0 check (questions >= 0),
+  note       text,
+  created_at timestamptz not null default now()
+);
+create index if not exists sessions_family_date on public.study_sessions (family_id, log_date);
+
+create table if not exists public.exams (
+  id         uuid primary key default gen_random_uuid(),
+  family_id  uuid not null references public.families(id) on delete cascade,
+  student_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  exam_date  date not null,
+  kind       text not null check (kind in ('TYT', 'AYT')),
+  name       text,
+  results    jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists exams_family_date on public.exams (family_id, exam_date);
+
+-- ============ YARDIMCI FONKSİYONLAR ============
+-- security definer: RLS kurallarının birbirini döngüye sokmaması için.
+
+create or replace function public.my_role() returns text
+language sql stable security definer set search_path = public as $$
+  select role from public.profiles where id = auth.uid();
+$$;
+
+create or replace function public.is_family_coach(fid uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.families where id = fid and coach_id = auth.uid());
+$$;
+
+create or replace function public.is_family_member(fid uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.profiles where id = auth.uid() and family_id = fid)
+      or exists (select 1 from public.families where id = fid and coach_id = auth.uid());
+$$;
+
+create or replace function public.is_family_student(fid uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.profiles
+                 where id = auth.uid() and family_id = fid and role = 'student');
+$$;
+
+-- Yeni kayıt olan herkese otomatik profil
+create or replace function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.profiles (id, full_name, role)
+  values (
+    new.id,
+    coalesce(new.raw_user_meta_data ->> 'full_name', ''),
+    case when new.raw_user_meta_data ->> 'role' in ('student', 'parent', 'coach')
+         then new.raw_user_meta_data ->> 'role' else 'student' end
+  )
+  on conflict (id) do nothing;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- Öğrenci veya veli, koçun verdiği kodla aileye katılır
+create or replace function public.join_family(p_code text) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare
+  v_family uuid;
+  v_role   text;
+begin
+  select role into v_role from public.profiles where id = auth.uid();
+  if v_role is null then raise exception 'Profil bulunamadı'; end if;
+  if v_role not in ('student', 'parent') then
+    raise exception 'Yalnızca öğrenci ve veli hesapları aileye katılabilir';
+  end if;
+
+  select id into v_family from public.families where invite_code = upper(trim(p_code));
+  if v_family is null then raise exception 'Bu kodla bir aile bulunamadı'; end if;
+
+  if v_role = 'student' and exists (
+    select 1 from public.profiles
+    where family_id = v_family and role = 'student' and id <> auth.uid()
+  ) then
+    raise exception 'Bu ailede zaten bir öğrenci hesabı var';
+  end if;
+
+  update public.profiles set family_id = v_family where id = auth.uid();
+  return v_family;
+end;
+$$;
+
+-- Öğrenci görevini tamamlandı / tamamlanmadı olarak işaretler (başka alanı değiştiremez)
+create or replace function public.set_task_done(p_task uuid, p_done boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  v_family uuid;
+begin
+  select family_id into v_family from public.tasks where id = p_task;
+  if v_family is null then raise exception 'Görev bulunamadı'; end if;
+  if not (public.is_family_student(v_family) or public.is_family_coach(v_family)) then
+    raise exception 'Bu görevi değiştirme yetkin yok';
+  end if;
+  update public.tasks
+     set done = p_done, done_at = case when p_done then now() else null end
+   where id = p_task;
+end;
+$$;
+
+revoke all on function public.join_family(text) from public, anon;
+revoke all on function public.set_task_done(uuid, boolean) from public, anon;
+grant execute on function public.join_family(text) to authenticated;
+grant execute on function public.set_task_done(uuid, boolean) to authenticated;
+
+-- ============ ERİŞİM KURALLARI (RLS) ============
+
+alter table public.families       enable row level security;
+alter table public.profiles       enable row level security;
+alter table public.tasks          enable row level security;
+alter table public.study_sessions enable row level security;
+alter table public.exams          enable row level security;
+
+-- Aileler: üyeler görür, yalnızca koç oluşturur ve değiştirir
+drop policy if exists families_select on public.families;
+drop policy if exists families_insert on public.families;
+drop policy if exists families_update on public.families;
+drop policy if exists families_delete on public.families;
+create policy families_select on public.families for select to authenticated
+  using (public.is_family_member(id));
+create policy families_insert on public.families for insert to authenticated
+  with check (coach_id = auth.uid() and public.my_role() = 'coach');
+create policy families_update on public.families for update to authenticated
+  using (coach_id = auth.uid()) with check (coach_id = auth.uid());
+create policy families_delete on public.families for delete to authenticated
+  using (coach_id = auth.uid());
+
+-- Profiller: herkes kendini ve aynı ailedekileri görür; yalnızca kendi adını değiştirir
+drop policy if exists profiles_select on public.profiles;
+drop policy if exists profiles_update on public.profiles;
+create policy profiles_select on public.profiles for select to authenticated
+  using (id = auth.uid() or (family_id is not null and public.is_family_member(family_id)));
+create policy profiles_update on public.profiles for update to authenticated
+  using (id = auth.uid()) with check (id = auth.uid());
+revoke update on public.profiles from authenticated, anon;
+grant update (full_name) on public.profiles to authenticated;
+
+-- Görevler: aile görür; koç ekler/düzenler/siler; öğrenci set_task_done ile işaretler
+drop policy if exists tasks_select on public.tasks;
+drop policy if exists tasks_insert on public.tasks;
+drop policy if exists tasks_update on public.tasks;
+drop policy if exists tasks_delete on public.tasks;
+create policy tasks_select on public.tasks for select to authenticated
+  using (public.is_family_member(family_id));
+create policy tasks_insert on public.tasks for insert to authenticated
+  with check (public.is_family_coach(family_id));
+create policy tasks_update on public.tasks for update to authenticated
+  using (public.is_family_coach(family_id)) with check (public.is_family_coach(family_id));
+create policy tasks_delete on public.tasks for delete to authenticated
+  using (public.is_family_coach(family_id));
+
+-- Çalışma kayıtları: aile görür; yalnızca öğrenci kendi kaydını yazar
+drop policy if exists sessions_select on public.study_sessions;
+drop policy if exists sessions_insert on public.study_sessions;
+drop policy if exists sessions_update on public.study_sessions;
+drop policy if exists sessions_delete on public.study_sessions;
+create policy sessions_select on public.study_sessions for select to authenticated
+  using (public.is_family_member(family_id));
+create policy sessions_insert on public.study_sessions for insert to authenticated
+  with check (student_id = auth.uid() and public.is_family_student(family_id));
+create policy sessions_update on public.study_sessions for update to authenticated
+  using (student_id = auth.uid()) with check (student_id = auth.uid() and public.is_family_student(family_id));
+create policy sessions_delete on public.study_sessions for delete to authenticated
+  using (student_id = auth.uid());
+
+-- Denemeler: aile görür; yalnızca öğrenci kendi denemesini yazar
+drop policy if exists exams_select on public.exams;
+drop policy if exists exams_insert on public.exams;
+drop policy if exists exams_update on public.exams;
+drop policy if exists exams_delete on public.exams;
+create policy exams_select on public.exams for select to authenticated
+  using (public.is_family_member(family_id));
+create policy exams_insert on public.exams for insert to authenticated
+  with check (student_id = auth.uid() and public.is_family_student(family_id));
+create policy exams_update on public.exams for update to authenticated
+  using (student_id = auth.uid()) with check (student_id = auth.uid() and public.is_family_student(family_id));
+create policy exams_delete on public.exams for delete to authenticated
+  using (student_id = auth.uid());
