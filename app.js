@@ -27,6 +27,11 @@ function icon(name) {
 }
 const app = document.getElementById('app');
 const configured = !!SUPABASE_URL && !SUPABASE_URL.startsWith('BURAYA') && !!SUPABASE_ANON_KEY && !SUPABASE_ANON_KEY.startsWith('BURAYA');
+// E-postadaki bağlantıyla gelindiyse türünü, Supabase istemcisi adresi temizlemeden önce oku
+const LINK = (() => {
+  const p = new URLSearchParams((location.hash || '').replace(/^#/, '') + '&' + (location.search || '').replace(/^\?/, ''));
+  return { recovery: p.get('type') === 'recovery', error: p.get('error_description') || p.get('error') || null, code: p.get('error_code') };
+})();
 const sb = configured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
 
 const S = {
@@ -34,6 +39,7 @@ const S = {
   tab: 'today', viewWeek: null, logDate: null,
   coachFamily: null, coachTab: 'summary', coachWeek: null, summaryWeek: null,
 };
+if (sb) sb.auth.onAuthStateChange(ev => { if (ev === 'PASSWORD_RECOVERY') { LINK.recovery = true; if (S.user) setTimeout(renderNewPassword, 0); } });
 
 // ---------- Yardımcılar ----------
 function h(tag, props, ...kids) {
@@ -145,11 +151,26 @@ async function boot() {
     const id = sess?.user?.id || null;
     if (id !== (S.user?.id || null)) { S.user = sess?.user || null; setTimeout(route, 0); }
   });
+  if (LINK.error) {
+    history.replaceState(null, '', location.pathname);
+    if (!S.user) {
+      renderAuth(LINK.recovery ? 'reset' : 'login');
+      const m = app.querySelector('.msg');
+      if (m) {
+        m.textContent = LINK.code === 'otp_expired'
+          ? 'Bu bağlantı daha önce kullanılmış ya da süresi dolmuş. Yeni bir bağlantı iste.'
+          : 'Bağlantı açılamadı: ' + LINK.error;
+        m.className = 'msg err';
+      }
+      return;
+    }
+  }
   route();
 }
 
 async function route() {
   if (!S.user) return renderAuth('login');
+  if (LINK.recovery) return renderNewPassword();
   put(app, spinner());
   await run(async () => {
     const prof = must(await sb.from('profiles').select('*').eq('id', S.user.id).maybeSingle());
@@ -236,23 +257,30 @@ function renderAuth(mode) {
 }
 
 // Şifre sıfırlama bağlantısıyla gelindiyse yeni şifre iste
-function maybePasswordRecovery() {
-  if (!sb) return;
-  sb.auth.onAuthStateChange(ev => {
-    if (ev !== 'PASSWORD_RECOVERY') return;
-    setTimeout(() => {
-      const pass = h('input', { type: 'password', minlength: 6, required: true, autocomplete: 'new-password' });
-      const msg = h('p', { class: 'msg' });
-      put(app, h('div', { class: 'auth-wrap' }, h('form', {
-        class: 'card auth', onsubmit: async e => {
-          e.preventDefault();
-          try { must(await sb.auth.updateUser({ password: pass.value })); toast('Şifren değişti.'); route(); }
-          catch (err) { msg.textContent = trErr(err); msg.className = 'msg err'; }
-        },
-      }, h('h2', {}, 'Yeni şifre'), h('label', {}, h('span', {}, 'Yeni şifre'), pass),
-      h('button', { class: 'primary', type: 'submit' }, 'Kaydet'), msg)));
-    }, 0);
-  });
+function renderNewPassword() {
+  const pass = h('input', { type: 'password', minlength: 6, required: true, autocomplete: 'new-password' });
+  const pass2 = h('input', { type: 'password', minlength: 6, required: true, autocomplete: 'new-password' });
+  const msg = h('p', { class: 'msg' });
+  const btn = h('button', { class: 'primary', type: 'submit' }, 'Şifreyi kaydet');
+  put(app, h('div', { class: 'auth-wrap' },
+    h('div', { class: 'brand' }, h('img', { src: 'icons/icon-192.png', alt: '' }), h('h1', {}, 'YKS Takip'), h('p', {}, 'Yeni şifreni belirle')),
+    h('form', {
+      class: 'card auth', onsubmit: async e => {
+        e.preventDefault(); msg.textContent = '';
+        if (pass.value !== pass2.value) { msg.textContent = 'İki şifre aynı değil.'; msg.className = 'msg err'; return; }
+        btn.disabled = true;
+        try {
+          must(await sb.auth.updateUser({ password: pass.value }));
+          LINK.recovery = false;
+          history.replaceState(null, '', location.pathname);
+          toast('Şifren değişti.'); route();
+        } catch (err) { msg.textContent = trErr(err); msg.className = 'msg err'; btn.disabled = false; }
+      },
+    },
+    h('h2', {}, 'Yeni şifre'),
+    h('label', {}, h('span', {}, 'Yeni şifre (en az 6 karakter)'), pass),
+    h('label', {}, h('span', {}, 'Yeni şifre (tekrar)'), pass2),
+    btn, msg)));
 }
 
 function renderJoin() {
@@ -882,5 +910,4 @@ async function coachFamilyTab(body, fam) {
         : h('p', { class: 'empty' }, 'Henüz kimse katılmadı.')));
 }
 
-maybePasswordRecovery();
 boot().catch(err => put(app, h('div', { class: 'card err' }, 'Uygulama başlatılamadı: ', trErr(err))));
