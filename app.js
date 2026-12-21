@@ -555,8 +555,9 @@ function todaySummary(tasks, sessions, td) {
 
 async function studentToday(body) {
   const td = today(), ws = thisWeek();
-  const [tasks, sessions, note, allS, allT] = await Promise.all([db.tasks(S.family.id, ws), db.sessions(S.family.id, td, td),
+  const [tasks, weekSessions, note, allS, allT] = await Promise.all([db.tasks(S.family.id, ws), db.sessions(S.family.id, ws, iso(addDays(parseISO(ws), 6))),
     db.note(S.family.id, ws), db.allSessions(S.family.id), db.allTasks(S.family.id)]);
+  const sessions = weekSessions.filter(x => x.log_date === td);
   const t = todaySummary(tasks, sessions, td);
   const prog = progress(t.todays);
   const toggle = (task, v) => db.setDone(task.id, v);
@@ -582,9 +583,7 @@ async function studentToday(body) {
       h('div', { class: 'carry-head' }, h('h3', {}, `Önceki günlerden kalan (${t.carry.length})`),
         t.carry.length > 1 ? h('button', { class: 'ghost small', onclick: allToToday }, 'Hepsini bugüne taşı') : null),
       taskList(t.carry, { toggle, showDay: true, onMove: toToday, moveLabel: 'Bugüne taşı' })) : null,
-    t.weekly.length ? h('details', { class: 'card fold' },
-      h('summary', {}, h('h3', {}, `Bu haftanın genel görevleri (${t.weekly.length})`)),
-      taskList(t.weekly, { toggle })) : null);
+    analysisCard(ws, tasks, weekSessions));
 }
 
 async function studentWeeks(body) {
