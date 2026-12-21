@@ -143,6 +143,12 @@ const db = {
     .order('exam_date', { ascending: false }).order('created_at', { ascending: false }).limit(limit).then(must),
   members: fid => sb.from('profiles').select('id, full_name, role').eq('family_id', fid).then(must),
   setDone: (id, done) => sb.rpc('set_task_done', { p_task: id, p_done: done }).then(must),
+  note: (fid, ws) => sb.from('coach_notes').select('*').eq('family_id', fid).eq('week_start', ws).maybeSingle().then(must),
+  allSessions: fid => sb.from('study_sessions').select('log_date, subject, topic, questions, pages, correct, wrong, blank').eq('family_id', fid).order('log_date').then(must),
+  allTasks: fid => sb.from('tasks').select('due_date, title, done').eq('family_id', fid).then(must),
+  recentSessionsFor: (fids, from) => sb.from('study_sessions').select('family_id, log_date').in('family_id', fids).gte('log_date', from).then(must),
+  weekTasksFor: (fids, ws) => sb.from('tasks').select('family_id, due_date, done').in('family_id', fids).eq('week_start', ws).then(must),
+  examsFor: fids => sb.from('exams').select('family_id, kind, exam_date, results').in('family_id', fids).order('exam_date', { ascending: false }).limit(200).then(must),
 };
 
 // ---------- Başlangıç ----------
@@ -197,9 +203,113 @@ function shell(title, content, { nav = null, back = null, subtitle = null } = {}
     h('header', { class: 'top' },
       back ? h('button', { class: 'link back', onclick: back }, '‹ Geri') : h('span', { class: 'top-spacer' }),
       h('div', { class: 'top-title' }, h('div', {}, title), subtitle ? h('small', {}, subtitle) : null),
-      h('button', { class: 'link', onclick: signOut }, 'Çıkış')),
+      S.profile ? h('button', { class: 'avatar-btn', 'aria-label': 'Profil', title: 'Profil', onclick: openProfile }, initials(S.profile.full_name)) : h('button', { class: 'link', onclick: signOut }, 'Çıkış')),
     h('main', { class: 'content' + (nav ? ' with-nav' : '') }, content),
     nav);
+}
+
+function initials(name) {
+  const p = (name || '').trim().split(/\s+/).filter(Boolean);
+  return ((p[0]?.[0] || '') + (p.length > 1 ? p[p.length - 1][0] : '')).toLocaleUpperCase('tr-TR') || '?';
+}
+
+// ---------- Profil ----------
+async function openProfile() {
+  const body = h('div', {}, spinner());
+  shell('Profil', body, { back: () => route() });
+  await run(async () => {
+    const role = S.profile.role;
+    let famLine = null;
+    if (role === 'coach') {
+      const fams = must(await sb.from('families').select('id').eq('coach_id', S.user.id));
+      famLine = `${fams.length} öğrenci`;
+    } else if (S.profile.family_id) {
+      const fam = S.family || must(await sb.from('families').select('name').eq('id', S.profile.family_id).maybeSingle());
+      famLine = fam ? `${fam.name} ailesi` : null;
+    }
+    const sectionMsg = () => h('p', { class: 'msg' });
+    const ok = (m, t) => { m.textContent = t; m.className = 'msg ok'; };
+    const bad = (m, err) => { m.textContent = typeof err === 'string' ? err : trErr(err); m.className = 'msg err'; };
+
+    // Ad soyad
+    const nameIn = h('input', { type: 'text', required: true, maxlength: 80, value: S.profile.full_name || '', autocomplete: 'name' });
+    const nameMsg = sectionMsg();
+    const nameBtn = h('button', { class: 'primary', type: 'submit' }, 'Adı kaydet');
+    const nameForm = h('form', {
+      class: 'card form', onsubmit: async e => {
+        e.preventDefault(); const v = nameIn.value.trim();
+        if (!v) return bad(nameMsg, 'Ad soyad boş olamaz.');
+        if (v === S.profile.full_name) return ok(nameMsg, 'Ad zaten bu şekilde kayıtlı.');
+        nameBtn.disabled = true;
+        try {
+          must(await sb.from('profiles').update({ full_name: v }).eq('id', S.user.id));
+          S.profile.full_name = v; toast('Adın güncellendi.'); openProfile();
+        } catch (err) { bad(nameMsg, err); nameBtn.disabled = false; }
+      },
+    }, h('h3', {}, 'Kişisel bilgiler'), h('label', {}, h('span', {}, 'Ad Soyad'), nameIn), nameBtn, nameMsg);
+
+    // E-posta
+    const pending = S.user.new_email;
+    const mailIn = h('input', { type: 'email', required: true, inputmode: 'email', autocomplete: 'email', placeholder: 'yeni@ornek.com' });
+    const mailMsg = sectionMsg();
+    const mailBtn = h('button', { class: 'primary', type: 'submit' }, 'E-postayı değiştir');
+    const mailForm = h('form', {
+      class: 'card form', onsubmit: async e => {
+        e.preventDefault(); const v = mailIn.value.trim().toLowerCase();
+        if (v === (S.user.email || '').toLowerCase()) return bad(mailMsg, 'Bu zaten kayıtlı e-posta adresin.');
+        mailBtn.disabled = true;
+        try {
+          const data = must(await sb.auth.updateUser({ email: v }, { emailRedirectTo: location.origin + location.pathname }));
+          if (data?.user) S.user = data.user;
+          if (data?.user?.email?.toLowerCase() === v) { toast('E-posta adresin değişti.'); openProfile(); }
+          else { ok(mailMsg, `${v} adresine bir onay bağlantısı gönderildi. Bağlantıya tıklayınca e-posta adresin değişir; o zamana kadar eski adresinle giriş yaparsın.`); mailBtn.disabled = false; mailIn.value = ''; }
+        } catch (err) { bad(mailMsg, err); mailBtn.disabled = false; }
+      },
+    }, h('h3', {}, 'E-posta'),
+    h('div', { class: 'kv' }, h('span', {}, 'Kayıtlı adres'), h('strong', {}, S.user.email || '—')),
+    pending ? h('p', { class: 'hint task-link' }, `${pending} adresine onay bekleniyor.`) : null,
+    h('label', {}, h('span', {}, 'Yeni e-posta adresi'), mailIn), mailBtn, mailMsg);
+
+    // Şifre
+    const curIn = h('input', { type: 'password', required: true, autocomplete: 'current-password' });
+    const newIn = h('input', { type: 'password', required: true, minlength: 6, autocomplete: 'new-password' });
+    const new2In = h('input', { type: 'password', required: true, minlength: 6, autocomplete: 'new-password' });
+    const passMsg = sectionMsg();
+    const passBtn = h('button', { class: 'primary', type: 'submit' }, 'Şifreyi değiştir');
+    const passForm = h('form', {
+      class: 'card form', onsubmit: async e => {
+        e.preventDefault();
+        if (newIn.value !== new2In.value) return bad(passMsg, 'Yeni şifreler aynı değil.');
+        if (newIn.value === curIn.value) return bad(passMsg, 'Yeni şifre eskisiyle aynı olamaz.');
+        passBtn.disabled = true;
+        try {
+          const chk = await sb.auth.signInWithPassword({ email: S.user.email, password: curIn.value });
+          if (chk.error) throw new Error('Mevcut şifre yanlış.');
+          must(await sb.auth.updateUser({ password: newIn.value }));
+          curIn.value = newIn.value = new2In.value = '';
+          ok(passMsg, 'Şifren değişti.'); toast('Şifren değişti.');
+        } catch (err) { bad(passMsg, err); }
+        passBtn.disabled = false;
+      },
+    }, h('h3', {}, 'Şifre'),
+    h('label', {}, h('span', {}, 'Mevcut şifre'), curIn),
+    h('label', {}, h('span', {}, 'Yeni şifre (en az 6 karakter)'), newIn),
+    h('label', {}, h('span', {}, 'Yeni şifre (tekrar)'), new2In), passBtn, passMsg);
+
+    put(body,
+      h('div', { class: 'hero profile-hero' },
+        h('div', { class: 'big-avatar' }, initials(S.profile.full_name)),
+        h('div', { class: 'grow' }, h('h2', {}, S.profile.full_name || 'Adsız'), h('p', {}, S.user.email || ''),
+          h('div', { class: 'chips' }, h('span', { class: 'chip' }, ROLE_NAMES[role] || role), famLine ? h('span', { class: 'chip' }, famLine) : null))),
+      nameForm, mailForm, passForm,
+      h('div', { class: 'card' },
+        h('h3', {}, 'Hesap'),
+        h('div', { class: 'kv' }, h('span', {}, 'Rol'), h('strong', {}, ROLE_NAMES[role] || role)),
+        famLine ? h('div', { class: 'kv' }, h('span', {}, role === 'coach' ? 'Öğrenciler' : 'Aile'), h('strong', {}, famLine)) : null,
+        h('div', { class: 'kv' }, h('span', {}, 'Üyelik tarihi'), h('strong', {}, S.user.created_at ? dayTitle(iso(new Date(S.user.created_at))) : '—')),
+        h('p', { class: 'hint' }, 'Rolünü değiştirmek için koçuna başvur.'),
+        h('button', { class: 'ghost block danger-ghost', onclick: () => { if (confirm('Çıkış yapılsın mı?')) signOut(); } }, 'Çıkış yap')));
+  }, body);
 }
 
 function renderNotConfigured() {
@@ -362,13 +472,14 @@ function taskListByDay(tasks, opts = {}) {
   }));
 }
 
-function taskRow(t, { toggle, onChange, onDelete, onEdit, showDay }) {
+function taskRow(t, { toggle, onChange, onDelete, onEdit, showDay, onMove, moveLabel }) {
   const cb = h('input', { type: 'checkbox', checked: t.done, disabled: !toggle });
   const row = h('div', { class: 'task' + (t.done ? ' done' : '') },
     h('label', { class: 'task-main' }, cb, h('span', { class: 'task-title' }, t.title,
       showDay && t.due_date ? h('small', { class: 'task-day' }, shortDay(t.due_date)) : null,
       t.target_questions || t.solved_questions ? h('small', { class: 'task-q' + (t.target_questions && t.solved_questions >= t.target_questions ? ' full' : '') },
         t.target_questions ? `${t.solved_questions || 0}/${t.target_questions} ${t.unit || 'soru'}` : `${t.solved_questions} ${t.unit || 'soru'}`) : null)),
+    onMove && !t.done && t.due_date ? h('button', { class: 'move-btn', title: moveLabel, onclick: () => onMove(t) }, moveLabel) : null,
     onEdit ? h('button', { class: 'icon-btn small', title: 'Düzenle', 'aria-label': 'Düzenle', onclick: () => onEdit(t) }, '✎') : null,
     onDelete ? h('button', { class: 'icon-btn small danger', title: 'Sil', 'aria-label': 'Sil', onclick: () => onDelete(t) }, '×') : null);
   if (toggle) cb.addEventListener('change', async () => {
@@ -444,23 +555,33 @@ function todaySummary(tasks, sessions, td) {
 
 async function studentToday(body) {
   const td = today(), ws = thisWeek();
-  const [tasks, sessions] = await Promise.all([db.tasks(S.family.id, ws), db.sessions(S.family.id, td, td)]);
+  const [tasks, sessions, note, allS, allT] = await Promise.all([db.tasks(S.family.id, ws), db.sessions(S.family.id, td, td),
+    db.note(S.family.id, ws), db.allSessions(S.family.id), db.allTasks(S.family.id)]);
   const t = todaySummary(tasks, sessions, td);
   const prog = progress(t.todays);
   const toggle = (task, v) => db.setDone(task.id, v);
   const left = daysToExam();
+  const st = progressStats(allS, allT, []);
+  const rerender = () => run(() => studentToday(body), body);
+  const toToday = async task => { try { await moveTask(task, td); toast('Görev bugüne taşındı.'); rerender(); } catch (err) { toast(trErr(err)); } };
+  const allToToday = async () => {
+    try { for (const task of t.carry) await moveTask(task, td); toast(`${t.carry.length} görev bugüne taşındı.`); rerender(); } catch (err) { toast(trErr(err)); }
+  };
   put(body,
     h('div', { class: 'hero' },
       h('div', {}, h('h2', {}, 'Bugünün görevleri'), h('p', {}, `${dayTitle(td)} · ${weekNo(ws)}. hafta`)),
       left > 0 ? h('div', { class: 'countdown' }, h('strong', {}, left), h('small', {}, "gün TYT'ye")) : null),
+    noteCard(note),
+    streakStrip(st),
     h('div', { class: 'card' }, prog.el,
       h('p', { class: 'hint today-line' }, sessions.length
         ? `Bugün ${fmtDur(t.mins)} çalıştın, ${t.q} soru çözdün.`
         : 'Derse başlayınca "Günlük Kayıt" sekmesinden saati kaydetmeyi unutma.')),
     h('div', { class: 'card' }, taskList(t.todays, { toggle, onChange: prog.update, empty: 'Bugün için görev yok. İyi dinlenmeler!' })),
     t.carry.length ? h('div', { class: 'card carry' },
-      h('h3', {}, `Önceki günlerden kalan (${t.carry.length})`),
-      taskList(t.carry, { toggle, showDay: true })) : null,
+      h('div', { class: 'carry-head' }, h('h3', {}, `Önceki günlerden kalan (${t.carry.length})`),
+        t.carry.length > 1 ? h('button', { class: 'ghost small', onclick: allToToday }, 'Hepsini bugüne taşı') : null),
+      taskList(t.carry, { toggle, showDay: true, onMove: toToday, moveLabel: 'Bugüne taşı' })) : null,
     t.weekly.length ? h('details', { class: 'card fold' },
       h('summary', {}, h('h3', {}, `Bu haftanın genel görevleri (${t.weekly.length})`)),
       taskList(t.weekly, { toggle })) : null);
@@ -469,13 +590,20 @@ async function studentToday(body) {
 async function studentWeeks(body) {
   if (!S.viewWeek) S.viewWeek = thisWeek();
   const ws = S.viewWeek;
-  const tasks = await db.tasks(S.family.id, ws);
+  const [tasks, sessions, note, allS, allT, exams] = await Promise.all([db.tasks(S.family.id, ws), db.sessions(S.family.id, ws, iso(addDays(parseISO(ws), 6))),
+    db.note(S.family.id, ws), db.allSessions(S.family.id), db.allTasks(S.family.id), db.exams(S.family.id, 60)]);
   const prog = progress(tasks);
+  const ep = examProgress(exams);
   put(body,
     weekNav(ws, w => { S.viewWeek = w; put(body, spinner()); run(() => studentWeeks(body), body); }),
+    noteCard(note),
     h('div', { class: 'card' }, prog.el),
     h('div', { class: 'card' }, taskListByDay(tasks, { empty: 'Bu hafta için henüz görev eklenmemiş.', openAll: ws !== thisWeek() })),
-    h('p', { class: 'hint' }, 'Görevleri işaretlemek için "Bugün" veya "Günlük Kayıt" sekmesini kullan.'));
+    h('p', { class: 'hint' }, 'Görevleri işaretlemek için "Bugün" veya "Günlük Kayıt" sekmesini kullan.'),
+    analysisCard(ws, tasks, sessions),
+    topicMapCard(topicStatsOf(allS)),
+    ep ? h('div', { class: 'card' }, h('h3', {}, 'Deneme gelişimi'), ep) : null,
+    badgesCard(progressStats(allS, allT, exams)));
 }
 
 
@@ -716,7 +844,7 @@ function barChart(values, { labels, max, fmt, highlight = -1, onPick }) {
   const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text != null) e.textContent = text; return e; };
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img' });
   svg.append(el('line', { x1: L, x2: W - R, y1: T, y2: T, class: 'grid' }));
-  svg.append(el('text', { x: W - R, y: T - 6, 'text-anchor': 'end', class: 'axis' }, fmt(top)));
+  if (max || values.some(v => v > 0)) svg.append(el('text', { x: W - R, y: T - 6, 'text-anchor': 'end', class: 'axis' }, fmt(top)));
   svg.append(el('line', { x1: L, x2: W - R, y1: T + ph, y2: T + ph, class: 'base' }));
   const bars = [];
   values.forEach((v, i) => {
@@ -793,15 +921,224 @@ function analysisCard(ws, tasks, sessions) {
     h('p', { class: 'hint center-text' }, 'Kaydırarak diğer grafiklere geç. Bir güne dokununca değeri görünür.'));
 }
 
+// ---------- Koçluk araçları: uyarılar, konu haritası, deneme gelişimi, seri ve rozetler, koç notu ----------
+const KITAP_TITLE = '10 sayfa kitap okuma';
+const PARAGRAF_TITLE = '20 paragraf sorusu';
+const daysBetween = (a, b) => Math.round((parseISO(b) - parseISO(a)) / 864e5);
+const examNet = r => (r ? (+r.d || 0) - (+r.y || 0) / 4 : null);
+
+// Uyarılar (koç listesi ve özet için)
+function computeAlerts({ sessions = [], weekTasks = [], exams = [], topicStats = null }) {
+  const td = today(), out = [];
+  const dates = sessions.map(s => s.log_date).sort();
+  const last = dates[dates.length - 1];
+  if (!last) out.push({ level: 'warn', text: 'Henüz çalışma kaydı yok' });
+  else {
+    const gap = daysBetween(last, td);
+    if (gap >= 2) out.push({ level: gap >= 3 ? 'bad' : 'warn', text: `${gap} gündür çalışma kaydı yok` });
+  }
+  const past = weekTasks.filter(t => t.due_date && t.due_date < td);
+  if (past.length >= 5) {
+    const pct = Math.round(100 * past.filter(t => t.done).length / past.length);
+    const left = past.filter(t => !t.done).length;
+    if (pct < 50) out.push({ level: pct < 30 ? 'bad' : 'warn', text: `Bu hafta geçen günlerin görevlerinin %${pct}'i yapıldı · ${left} görev geride` });
+  }
+  for (const kind of ['TYT', 'AYT']) {
+    const list = exams.filter(e => e.kind === kind).sort((a, b) => (a.exam_date < b.exam_date ? -1 : 1));
+    for (const [subj] of EXAM_SUBJECTS[kind]) {
+      const nets = list.map(e => examNet(e.results?.[subj])).filter(v => v != null);
+      const l3 = nets.slice(-3);
+      if (l3.length === 3 && l3[0] > l3[1] && l3[1] > l3[2]) out.push({ level: 'warn', text: `${kind} ${subj} netleri 3 denemedir düşüyor (${fmtNet(l3[0])} → ${fmtNet(l3[2])})` });
+    }
+  }
+  if (topicStats) {
+    const weak = topicStats.filter(t => t.total >= 20 && t.acc < 50);
+    if (weak.length) out.push({ level: 'warn', text: `${weak.length} konuda doğru oranı %50'nin altında: ${weak.slice(0, 3).map(t => t.short).join(', ')}${weak.length > 3 ? '…' : ''}` });
+  }
+  return out;
+}
+function alertsCard(alerts) {
+  if (!alerts.length) return h('div', { class: 'card alerts ok' }, h('div', { class: 'alert-row' }, h('span', { class: 'alert-ico good', 'aria-hidden': 'true' }, '✓'), h('span', {}, 'Her şey yolunda görünüyor.')));
+  return h('div', { class: 'card alerts' }, h('h3', {}, 'Dikkat'),
+    alerts.map(a => h('div', { class: 'alert-row' }, h('span', { class: 'alert-ico ' + a.level, 'aria-hidden': 'true' }, '!'),
+      h('span', {}, h('span', { class: 'sr' }, a.level === 'bad' ? 'Önemli: ' : 'Uyarı: '), a.text))));
+}
+function alertChips(alerts) {
+  if (!alerts.length) return null;
+  return h('div', { class: 'alert-chips' }, alerts.slice(0, 2).map(a => h('span', { class: 'alert-chip ' + a.level }, '! ', a.text)),
+    alerts.length > 2 ? h('span', { class: 'alert-chip more' }, `+${alerts.length - 2}`) : null);
+}
+
+// Konu başarı haritası
+function topicStatsOf(sessions) {
+  const map = new Map();
+  for (const s of sessions) {
+    if (!s.topic || (s.correct == null && s.wrong == null && s.blank == null)) continue;
+    const k = s.subject + '|' + s.topic;
+    const o = map.get(k) || { subject: s.subject, topic: s.topic, short: s.topic.replace(/^(TYT|AYT): /, ''), d: 0, y: 0, b: 0 };
+    o.d += s.correct || 0; o.y += s.wrong || 0; o.b += s.blank || 0;
+    map.set(k, o);
+  }
+  return [...map.values()].map(o => ({ ...o, total: o.d + o.y + o.b, acc: o.d + o.y + o.b ? Math.round(100 * o.d / (o.d + o.y + o.b)) : 0 }))
+    .filter(o => o.total > 0);
+}
+const level = acc => (acc >= 75 ? ['good', 'Güçlü'] : acc >= 50 ? ['mid', 'Orta'] : ['bad', 'Zayıf']);
+function topicMapCard(stats) {
+  const card = h('div', { class: 'card topic-map' }, h('h3', {}, 'Konu başarı haritası'));
+  if (!stats.length) {
+    card.append(h('p', { class: 'empty' }, 'Konu ve doğru/yanlış/boş girilen kayıt yok. Çalışma kaydına konu ve D/Y/B girildikçe burası dolar.'));
+    return card;
+  }
+  card.append(h('div', { class: 'legend' },
+    [['good', 'Güçlü %75+'], ['mid', 'Orta %50–74'], ['bad', 'Zayıf %50 altı']].map(([c, t]) => h('span', {}, h('i', { class: 'dot ' + c }), t))));
+  const bySubj = new Map();
+  for (const t of stats) { if (!bySubj.has(t.subject)) bySubj.set(t.subject, []); bySubj.get(t.subject).push(t); }
+  const subjects = [...bySubj.keys()].sort((a, b) => STUDY_SUBJECTS.indexOf(a) - STUDY_SUBJECTS.indexOf(b));
+  subjects.forEach((subj, i) => {
+    const rows = bySubj.get(subj).sort((a, b) => a.acc - b.acc);
+    const tot = rows.reduce((a, r) => a + r.total, 0), dd = rows.reduce((a, r) => a + r.d, 0);
+    card.append(h('details', { class: 'tm-subj', open: i < 3 },
+      h('summary', {}, h('span', { class: 'subj subj-' + slug(subj) }, subj), h('small', {}, `${rows.length} konu · ${tot} soru · %${Math.round(100 * dd / tot)}`)),
+      rows.map(r => {
+        const [c, label] = level(r.acc);
+        return h('div', { class: 'tm-row' },
+          h('div', { class: 'tm-name' }, r.short, h('small', {}, `${r.total} soru · ${r.d}D ${r.y}Y ${r.b}B`)),
+          h('div', { class: 'tm-bar' }, h('div', { class: 'tm-fill ' + c, style: `width:${Math.max(4, r.acc)}%` })),
+          h('div', { class: 'tm-val' }, h('strong', {}, `%${r.acc}`), h('small', { class: 'tm-lbl ' + c }, label)));
+      })));
+  });
+  return card;
+}
+
+// Deneme gelişimi: her ders için küçük çizgi grafik
+function sparkline(vals, max) {
+  const W = 132, H = 40, P = 4, NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('class', 'spark'); svg.setAttribute('aria-hidden', 'true');
+  const pts = vals.map((v, i) => v == null ? null : [vals.length === 1 ? W / 2 : P + (i * (W - 2 * P)) / (vals.length - 1), H - P - (Math.max(0, v) / max) * (H - 2 * P)]);
+  const base = document.createElementNS(NS, 'line');
+  Object.entries({ x1: P, x2: W - P, y1: H - P, y2: H - P, class: 'sp-base' }).forEach(([k, v]) => base.setAttribute(k, v)); svg.append(base);
+  const real = pts.filter(Boolean);
+  if (real.length > 1) { const pl = document.createElementNS(NS, 'polyline'); pl.setAttribute('points', real.map(p => p.join(',')).join(' ')); pl.setAttribute('class', 'sp-line'); svg.append(pl); }
+  real.forEach((p, i) => { const c = document.createElementNS(NS, 'circle'); c.setAttribute('cx', p[0]); c.setAttribute('cy', p[1]); c.setAttribute('r', i === real.length - 1 ? 3.5 : 2); c.setAttribute('class', i === real.length - 1 ? 'sp-last' : 'sp-dot'); svg.append(c); });
+  return svg;
+}
+function examProgress(exams) {
+  const wrap = h('div', { class: 'exam-prog' });
+  for (const kind of ['TYT', 'AYT']) {
+    const list = exams.filter(e => e.kind === kind).sort((a, b) => (a.exam_date < b.exam_date ? -1 : a.exam_date > b.exam_date ? 1 : 0)).slice(-10);
+    if (!list.length) continue;
+    wrap.append(h('div', { class: 'ep-head' }, h('span', { class: 'pill ' + kind.toLowerCase() }, kind), h('small', {}, `son ${list.length} deneme · ders ders net`)));
+    wrap.append(h('div', { class: 'ep-grid' }, EXAM_SUBJECTS[kind].map(([subj, q]) => {
+      const nets = list.map(e => examNet(e.results?.[subj]));
+      const real = nets.filter(v => v != null);
+      if (!real.length) return null;
+      const lastV = real[real.length - 1], prevV = real.length > 1 ? real[real.length - 2] : null;
+      const diff = prevV == null ? null : lastV - prevV;
+      return h('div', { class: 'ep-card' },
+        h('div', { class: 'ep-top' }, h('span', {}, subj), h('strong', {}, fmtNet(lastV))),
+        sparkline(nets, q),
+        h('small', { class: 'ep-diff ' + (diff == null ? '' : diff > 0 ? 'up' : diff < 0 ? 'down' : '') },
+          diff == null ? `${q} sorudan` : diff === 0 ? 'Değişmedi' : `${diff > 0 ? '▲ +' : '▼ '}${fmtNet(diff)} önceki denemeye göre`));
+    })));
+  }
+  return wrap.children.length ? wrap : null;
+}
+
+// Seri ve rozetler
+function streakOf(dateSet, td) {
+  let cur = 0, d = parseISO(td);
+  if (!dateSet.has(td)) d = addDays(d, -1);
+  while (dateSet.has(iso(d))) { cur++; d = addDays(d, -1); }
+  const sorted = [...dateSet].sort(); let best = 0, run = 0, prev = null;
+  for (const x of sorted) { run = prev && daysBetween(prev, x) === 1 ? run + 1 : 1; best = Math.max(best, run); prev = x; }
+  return { cur, best };
+}
+function progressStats(sessions, allTasks, exams) {
+  const td = today();
+  const study = streakOf(new Set(sessions.map(s => s.log_date)), td);
+  const reading = streakOf(new Set(allTasks.filter(t => t.done && t.title === KITAP_TITLE).map(t => t.due_date)), td);
+  const parag = streakOf(new Set(allTasks.filter(t => t.done && t.title === PARAGRAF_TITLE).map(t => t.due_date)), td);
+  const q = sessions.reduce((a, s) => a + (s.questions || 0), 0);
+  const pages = sessions.reduce((a, s) => a + (s.pages || 0), 0);
+  const byDay = new Map();
+  for (const t of allTasks) if (t.due_date && t.due_date < td) { const o = byDay.get(t.due_date) || [0, 0]; o[0]++; if (t.done) o[1]++; byDay.set(t.due_date, o); }
+  const perfect = [...byDay.values()].filter(([n, d]) => n >= 3 && n === d).length;
+  return { study, reading, parag, q, pages, sessions: sessions.length, exams: exams.length, perfect };
+}
+function streakStrip(st) {
+  const item = (label, s, unit) => h('div', { class: 'streak' + (s.cur ? ' on' : '') },
+    h('strong', {}, s.cur), h('span', {}, label), h('small', {}, s.best > s.cur ? `en iyi ${s.best} ${unit}` : s.cur ? 'en iyi serin' : 'bugün başla'));
+  return h('div', { class: 'streaks' }, item('gün çalışma serisi', st.study, 'gün'), item('gün kitap serisi', st.reading, 'gün'), item('gün paragraf serisi', st.parag, 'gün'));
+}
+function badgesCard(st) {
+  const B = [
+    ['İlk adım', 'İlk çalışma kaydı', st.sessions, 1],
+    ['3 günlük seri', 'Üst üste 3 gün çalış', st.study.best, 3],
+    ['Haftalık seri', 'Üst üste 7 gün çalış', st.study.best, 7],
+    ['Ayın yıldızı', 'Üst üste 30 gün çalış', st.study.best, 30],
+    ['500 soru', 'Toplam 500 soru çöz', st.q, 500],
+    ['2.000 soru', 'Toplam 2.000 soru çöz', st.q, 2000],
+    ['10.000 soru', 'Toplam 10.000 soru çöz', st.q, 10000],
+    ['Kitap kurdu', '100 sayfa oku', st.pages, 100],
+    ['Okuma ustası', '1.000 sayfa oku', st.pages, 1000],
+    ['Kusursuz gün', 'Bir günün bütün görevlerini bitir', st.perfect, 1],
+    ['İlk deneme', 'İlk denemeni gir', st.exams, 1],
+    ['Deneme maratonu', '20 deneme gir', st.exams, 20],
+  ];
+  const earned = B.filter(b => b[2] >= b[3]).length;
+  return h('div', { class: 'card badges' }, h('h3', {}, `Rozetler · ${earned}/${B.length}`),
+    h('div', { class: 'badge-grid' }, B.map(([name, desc, val, need]) => {
+      const got = val >= need;
+      return h('div', { class: 'badge' + (got ? ' got' : '') },
+        h('div', { class: 'badge-ico', 'aria-hidden': 'true' }, got ? '★' : '☆'),
+        h('strong', {}, name), h('small', {}, got ? 'Kazanıldı' : `${desc} · ${Math.min(val, need).toLocaleString('tr-TR')}/${need.toLocaleString('tr-TR')}`));
+    })));
+}
+
+// Koç notu
+function noteCard(note, { editable = false, fam = null, ws = null, onSaved = null } = {}) {
+  if (!editable) {
+    if (!note) return null;
+    return h('div', { class: 'card coach-note' }, h('div', { class: 'cn-head' }, h('h3', {}, 'Koçunun notu'), h('small', {}, weekTitle(note.week_start))),
+      h('p', { class: 'cn-body' }, note.body));
+  }
+  const ta = h('textarea', { rows: 3, maxlength: 2000, placeholder: 'Bu hafta için öğrenciye ve veliye bir not bırak…' });
+  ta.value = note?.body || '';
+  const msg = h('p', { class: 'msg' });
+  const save = h('button', { class: 'primary', type: 'submit' }, note ? 'Notu güncelle' : 'Notu kaydet');
+  return h('form', {
+    class: 'card form coach-note edit', onsubmit: async e => {
+      e.preventDefault(); save.disabled = true;
+      try {
+        const body = ta.value.trim();
+        if (!body) { if (note) must(await sb.from('coach_notes').delete().eq('id', note.id)); toast('Not kaldırıldı.'); }
+        else { must(await sb.from('coach_notes').upsert({ family_id: fam.id, week_start: ws, body, updated_at: new Date().toISOString() }, { onConflict: 'family_id,week_start' })); toast('Not kaydedildi. Öğrenci ve veli görecek.'); }
+        onSaved?.();
+      } catch (err) { msg.textContent = trErr(err); msg.className = 'msg err'; save.disabled = false; }
+    },
+  }, h('div', { class: 'cn-head' }, h('h3', {}, 'Haftanın koç notu'), h('small', {}, weekTitle(ws))), ta,
+  h('p', { class: 'hint' }, 'Öğrencinin "Bugün" ekranında ve velinin özetinde görünür. Boş bırakıp kaydedersen not kalkar.'), save, msg);
+}
+
+// Görev taşıma
+async function moveTask(t, ds) {
+  must(await sb.rpc('move_task', { p_task: t.id, p_date: ds }));
+}
+
 // ---------- Özet (veli ve koç) ----------
 async function summaryView(body, fam, { detailed = false } = {}) {
   if (!S.summaryWeek) S.summaryWeek = thisWeek();
   const ws = S.summaryWeek, we = shiftWeek(ws, 1);
   const weEnd = iso(addDays(parseISO(we), -1));
   const td = today(), tw = thisWeek();
-  const [tasks, sessions, exams, members, curTasks, todaySessions] = await Promise.all([
-    db.tasks(fam.id, ws), db.sessions(fam.id, ws, weEnd), db.exams(fam.id, detailed ? 30 : 6), db.members(fam.id),
-    ws === tw ? null : db.tasks(fam.id, tw), db.sessions(fam.id, td, td)]);
+  const [tasks, sessions, exams, members, curTasks, todaySessions, note, allS, allT] = await Promise.all([
+    db.tasks(fam.id, ws), db.sessions(fam.id, ws, weEnd), db.exams(fam.id, 60), db.members(fam.id),
+    ws === tw ? null : db.tasks(fam.id, tw), db.sessions(fam.id, td, td), db.note(fam.id, tw), db.allSessions(fam.id), db.allTasks(fam.id)]);
+  const tStats = topicStatsOf(allS);
+  const alerts = computeAlerts({ sessions: allS, weekTasks: curTasks || tasks, exams, topicStats: tStats });
+  const stt = progressStats(allS, allT, exams);
+  const ep = examProgress(exams);
   const T = todaySummary(curTasks || tasks, todaySessions, td);
   const tDone = T.todays.filter(t => t.done).length;
   const todayCard = h('div', { class: 'card today-card' },
@@ -863,7 +1200,10 @@ async function summaryView(body, fam, { detailed = false } = {}) {
   put(body, 
     h('div', { class: 'hero' }, h('div', {}, h('h2', {}, student ? student.full_name : 'Öğrenci henüz katılmadı'),
       h('p', {}, student ? 'Günlük ve haftalık özet' : `Aile kodu: ${fam.invite_code}`))),
+    S.profile.role === 'coach' || alerts.length ? alertsCard(alerts) : null,
+    noteCard(note, S.profile.role === 'coach' ? { editable: true, fam, ws: tw, onSaved: rerender } : {}),
     todayCard,
+    streakStrip(stt),
     h('h3', { class: 'section-title' }, 'Haftalık özet'),
     weekNav(ws, w => { S.summaryWeek = w; put(body, spinner()); rerender(); }),
     h('div', { class: 'stats big' },
@@ -874,8 +1214,10 @@ async function summaryView(body, fam, { detailed = false } = {}) {
     analysisCard(ws, tasks, sessions),
     h('div', { class: 'card' },
       h('h3', {}, 'Denemeler'),
-      trend('TYT'), trend('AYT'),
-      exams.length ? h('div', { class: 'exams' }, exams.map(e => examCard(e))) : h('p', { class: 'empty' }, 'Henüz deneme girilmedi.')));
+      trend('TYT'), trend('AYT'), ep,
+      exams.length ? h('details', { class: 'fold-inline' }, h('summary', {}, `Bütün denemeler (${exams.length})`), h('div', { class: 'exams' }, exams.map(e => examCard(e)))) : h('p', { class: 'empty' }, 'Henüz deneme girilmedi.')),
+    topicMapCard(tStats),
+    badgesCard(stt));
 }
 
 function parentApp() {
@@ -892,7 +1234,9 @@ async function coachHome() {
   await run(async () => {
     const fams = must(await sb.from('families').select('*').eq('coach_id', S.user.id).order('created_at'));
     const ids = fams.map(f => f.id), td = today();
-    const [tt, ts] = ids.length ? await Promise.all([db.todayTasksFor(ids, td), db.sessionsFor(ids, td)]) : [[], []];
+    const [tt, ts, rs, wt, ex] = ids.length ? await Promise.all([db.todayTasksFor(ids, td), db.sessionsFor(ids, td),
+      db.recentSessionsFor(ids, iso(addDays(parseISO(td), -30))), db.weekTasksFor(ids, thisWeek()), db.examsFor(ids)]) : [[], [], [], [], []];
+    const alertsOf = f => computeAlerts({ sessions: rs.filter(x => x.family_id === f.id), weekTasks: wt.filter(x => x.family_id === f.id), exams: ex.filter(x => x.family_id === f.id) });
     const status = f => {
       const mine = tt.filter(t => t.family_id === f.id), d = mine.filter(t => t.done).length;
       const ss = ts.filter(s => s.family_id === f.id);
@@ -919,7 +1263,7 @@ async function coachHome() {
     put(body, 
       fams.length ? h('div', { class: 'card list' }, fams.map(f => h('button', {
         class: 'list-item', onclick: () => { S.coachFamily = f; S.coachTab = 'summary'; S.summaryWeek = null; S.coachWeek = null; coachStudent(f); },
-      }, h('div', { class: 'grow' }, h('strong', {}, f.name), status(f)), h('span', { class: 'chev' }, '›'))))
+      }, h('div', { class: 'grow' }, h('strong', {}, f.name), status(f), alertChips(alertsOf(f))), h('span', { class: 'chev' }, '›'))))
         : h('div', { class: 'card' }, h('p', {}, 'Henüz öğrenci eklemedin. Aşağıdan ilk öğrencini ekle.')),
       addForm);
   }, body);
@@ -939,8 +1283,9 @@ function coachStudent(fam) {
 async function coachTasks(body, fam) {
   if (!S.coachWeek) S.coachWeek = thisWeek();
   const ws = S.coachWeek;
-  const tasks = await db.tasks(fam.id, ws);
+  const [tasks, note] = await Promise.all([db.tasks(fam.id, ws), db.note(fam.id, ws)]);
   const rerender = () => run(() => coachTasks(body, fam), body);
+  const onMove = async t => { try { await moveTask(t, iso(addDays(parseISO(t.due_date), 1))); toast('Görev ertesi güne taşındı.'); rerender(); } catch (err) { toast(trErr(err)); } };
   const prog = progress(tasks);
   const defDay = ws === thisWeek() ? today() : ws;
 
@@ -1003,7 +1348,8 @@ async function coachTasks(body, fam) {
     weekNav(ws, w => { S.coachWeek = w; put(body, spinner()); rerender(); }),
     h('div', { class: 'card' }, prog.el),
     addForm,
-    h('div', { class: 'card' }, taskListByDay(tasks, { toggle: (t, v) => db.setDone(t.id, v), onChange: prog.update, onDelete, onEdit, openAll: true })),
+    noteCard(note, { editable: true, fam, ws, onSaved: rerender }),
+    h('div', { class: 'card' }, taskListByDay(tasks, { toggle: (t, v) => db.setDone(t.id, v), onChange: prog.update, onDelete, onEdit, onMove, moveLabel: 'Yarına', openAll: true })),
     h('div', { class: 'card' }, h('h3', {}, 'Hazır plan'),
       h('p', { class: 'hint' }, '21 Aralık 2026 – 18 Haziran 2027 arası mezun öğrenci planındaki bütün görevleri günlere dağıtılmış olarak ekler. Görevi olan haftalara dokunulmaz.'),
       planBtn));

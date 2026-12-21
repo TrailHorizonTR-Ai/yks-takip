@@ -360,3 +360,42 @@ drop trigger if exists sessions_sync_task on public.study_sessions;
 create trigger sessions_sync_task after insert or update of task_id, questions, pages or delete on public.study_sessions
   for each row execute function public.sync_task_progress();
 revoke all on function public.sync_task_progress() from public, anon, authenticated;
+
+-- ============ KOÇ NOTU VE GÖREV TAŞIMA ============
+create table if not exists public.coach_notes (
+  id         uuid primary key default gen_random_uuid(),
+  family_id  uuid not null references public.families(id) on delete cascade,
+  week_start date not null,
+  body       text not null check (char_length(body) between 1 and 2000),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (family_id, week_start)
+);
+alter table public.coach_notes enable row level security;
+drop policy if exists notes_select on public.coach_notes;
+drop policy if exists notes_insert on public.coach_notes;
+drop policy if exists notes_update on public.coach_notes;
+drop policy if exists notes_delete on public.coach_notes;
+create policy notes_select on public.coach_notes for select to authenticated using (public.is_family_member(family_id));
+create policy notes_insert on public.coach_notes for insert to authenticated with check (public.is_family_coach(family_id));
+create policy notes_update on public.coach_notes for update to authenticated using (public.is_family_coach(family_id)) with check (public.is_family_coach(family_id));
+create policy notes_delete on public.coach_notes for delete to authenticated using (public.is_family_coach(family_id));
+
+create or replace function public.move_task(p_task uuid, p_date date) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_family uuid;
+begin
+  select family_id into v_family from public.tasks where id = p_task;
+  if v_family is null then raise exception 'Görev bulunamadı'; end if;
+  if not (public.is_family_student(v_family) or public.is_family_coach(v_family)) then
+    raise exception 'Bu görevi taşıma yetkin yok';
+  end if;
+  if p_date is null then raise exception 'Tarih gerekli'; end if;
+  update public.tasks
+     set due_date = p_date,
+         week_start = (p_date - ((extract(isodow from p_date)::int) - 1))
+   where id = p_task;
+end;
+$$;
+revoke all on function public.move_task(uuid, date) from public, anon;
+grant execute on function public.move_task(uuid, date) to authenticated;
